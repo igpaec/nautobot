@@ -122,6 +122,17 @@ def render_jinja2(template_code, context):
     return "" + template.render(context=context)
 
 
+def evaluate_jinja2_expression(expression, context):
+    """
+    Evaluate a bare Jinja2 expression, such as `"count | int > 2 and not skip"`, with the provided context.
+
+    Unlike `render_jinja2()`, which returns the text a template renders as, this returns the value itself, so the
+    result of a comparison is a `bool` rather than the string `"True"`. An undefined result is returned as `None`.
+    """
+    rendering_engine = engines["jinja"]
+    return rendering_engine.env.compile_expression(expression)(**context)
+
+
 def _escape_regex_metacharacters(value):
     """Jinja2 `finalize` hook that renders an interpolated value as a regex literal."""
     # Jinja passes the raw value, which may be an int, None or Undefined, so coerce before escaping.

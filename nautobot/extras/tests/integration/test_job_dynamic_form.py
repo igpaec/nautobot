@@ -1,4 +1,4 @@
-"""Job run form: variables composed from the Job's other variables (`StringVar(compose=...)`)."""
+"""Job run form: variables composed from the Job's other variables, or shown only on a condition."""
 
 import pytest
 
@@ -57,3 +57,53 @@ class JobComposedVariablesTestCase:
         page.expect_field_value(
             "interface_description", f"Uplink GigabitEthernet11 on {device['name']} ({location['name']})"
         )
+
+
+class JobConditionalVariablesTestCase:
+    """A Job variable with `show_if`, shown only while its condition holds."""
+
+    @pytest.mark.behavioral
+    def test_variable_is_shown_while_its_condition_holds(self, auth_page, base_url, example_dynamic_form_job):
+        """`gbic` is shown while the composed total count is 26, and hidden again once it is not."""
+        page = JobRunPage(auth_page, base_url)
+        page.navigate(CLASS_PATH)
+        # The defaults: 24 interfaces and 4 uplinks
+        page.expect_field_value("total_count", "28")
+        page.expect_field_hidden("gbic")
+
+        page.select_option("uplink_count", "2")
+        page.expect_field_value("total_count", "26")
+        page.expect_field_shown("gbic")
+
+        page.select_option("int_count", "48")
+        page.expect_field_value("total_count", "50")
+        page.expect_field_hidden("gbic")
+
+    @pytest.mark.behavioral
+    @pytest.mark.usefixtures("require_celery_worker")
+    def test_job_is_given_the_default_of_a_hidden_variable(
+        self, auth_page, base_url, api, example_dynamic_form_job, created_device, wait_for_job_result
+    ):
+        """A value chosen while the variable was shown is not what the Job is run with once it is hidden."""
+        device = created_device["device"]
+        page = JobRunPage(auth_page, base_url)
+        page.navigate(CLASS_PATH)
+        page.select2_filter_pick("device", search=device["name"], pick_text=device["display"])
+        page.fill_input("interface_name", "GigabitEthernet10")
+
+        page.select_option("uplink_count", "2")
+        page.expect_field_shown("gbic")
+        page.select_option("gbic", "100G")
+        page.select_option("uplink_count", "4")
+        page.expect_field_hidden("gbic")
+
+        job_result = wait_for_job_result(page.run_now())
+        assert job_result["status"]["value"] == "SUCCESS"
+        assert job_result["task_kwargs"]["total_count"] == "28"
+        assert job_result["task_kwargs"]["gbic"] == "1G"
+        assert job_result["task_kwargs"]["full_name"] == f"{device['name']}-GigabitEthernet10"
+        # And they are what the Job's `run()` was given, by a worker that is running the same code as the server.
+        logs = api.get(f"/api/extras/job-results/{job_result['id']}/logs/").json()
+        messages = [entry["message"] for entry in logs]
+        assert "Total count is 28" in messages
+        assert "GBIC type is 1G" in messages

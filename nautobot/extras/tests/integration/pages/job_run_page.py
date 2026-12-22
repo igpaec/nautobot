@@ -31,3 +31,26 @@ class JobRunPage(BasePage):
     def expect_field_editable(self, field_name):
         """Assert that the field named *field_name* can be typed into."""
         expect(self.field(field_name)).to_be_editable()
+
+    def row(self, field_name):
+        """Locator for the form row (label, input and help text) of the field named *field_name*."""
+        return self.page.locator(f"#id_{field_name}-container")
+
+    def expect_field_shown(self, field_name):
+        """Assert (auto-retrying) that the field named *field_name* is in view and can be filled in."""
+        expect(self.row(field_name)).to_be_visible()
+        expect(self.page.locator(f"[name='{field_name}']")).to_be_enabled()
+
+    def expect_field_hidden(self, field_name):
+        """Assert (auto-retrying) that the field named *field_name* is out of view, and so submits nothing."""
+        expect(self.row(field_name)).to_be_hidden()
+        expect(self.page.locator(f"[name='{field_name}']")).to_be_disabled()
+
+    def select_option(self, field_name, value):
+        """Choose *value* in the plain (not Select2) `<select>` named *field_name*."""
+        self.page.locator(f"select[name='{field_name}']").select_option(value)
+
+    def run_now(self):
+        """Submit the form with "Run Job Now", and return the ID of the job result it redirects to."""
+        self.page.locator("button[name='_run']").click()
+        return self.wait_for_job_result_redirect("Run Job Now")

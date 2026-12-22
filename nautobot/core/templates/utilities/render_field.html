@@ -12,7 +12,9 @@ Hence the `id` attributes below; do not rename them without matching Django's na
 {# The wrapper's innerHTML is replaced on each swap; the wrapper itself persists across swaps so #}
 {# its HTMX attributes do not need to be re-emitted by the partial that returns the new content. #}
 {% if field.field.htmx_attrs %}<div {% for attr_name, attr_value in field.field.htmx_attrs.items %}{{ attr_name }}="{{ attr_value }}" {% endfor %}>{% endif %}
-<div{% if field.auto_id %} id="{{ field.auto_id }}-container"{% endif %} class="mb-10 d-md-flex justify-content-center{% if field.errors %} has-error{% endif %}{% if container_class %} {{ container_class }}{% endif %}">
+{# A Job variable with `show_if` is shown or not as the form is filled in. Its row starts out hidden, so that it #}
+{# does not flash into view only to be hidden again, and the UI bundle's `job-form.js` reveals it if it is to show. #}
+<div{% if field.auto_id %} id="{{ field.auto_id }}-container"{% endif %} class="mb-10 d-md-flex justify-content-center{% if field.errors %} has-error{% endif %}{% if container_class %} {{ container_class }}{% endif %}{% if field.field.show_if %} d-none{% endif %}"{% if field.field.show_if %} data-nb-show-if-row="{{ field.html_name }}"{% endif %}>
     {% if field|widget_type == 'checkboxinput' %}
         <div class="col-md-9 offset-md-3">
             <div class="form-check mt-6{% if field.errors %} has-error{% endif %}">

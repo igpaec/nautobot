@@ -495,7 +495,7 @@ class ExampleSingletonJob(Job):
 
 
 class ExampleDynamicFormJob(Job):
-    """An example Job whose form composes some variables from others as you type."""
+    """An example Job whose form follows what is filled in: variables composed from others, or shown only at times."""
 
     device = ObjectVar(model=Device, description="The device the interface belongs to")
     interface_name = StringVar(description="For example GigabitEthernet10")
@@ -508,16 +508,41 @@ class ExampleDynamicFormJob(Job):
         compose="Uplink {{ interface_name }} on {{ device }} ({{ device.location.name }})",
         compose_editable=True,
     )
+    int_count = ChoiceVar(
+        label="Interface count",
+        choices=(("12", "12"), ("24", "24"), ("48", "48")),
+        default="24",
+    )
+    uplink_count = ChoiceVar(
+        choices=(("2", "2"), ("4", "4")),
+        default="4",
+    )
+    total_count = StringVar(
+        description="Composed from the interface count and the uplink count; read-only",
+        compose="{{ int_count | int + uplink_count | int }}",
+    )
+    gbic = ChoiceVar(
+        label="GBIC type",
+        description="Shown only while the total count is 26",
+        choices=(("1G", "1G"), ("10G", "10G"), ("100G", "100G")),
+        default="1G",
+        show_if="total_count | int == 26",
+    )
 
     class Meta:
         name = "Example Job with a dynamic form"
-        description = "Demonstrates inline composition of Job variables."
+        description = "Demonstrates Job variables that are composed from others, or shown only on a condition."
         has_sensitive_variables = False
 
-    def run(self, device, interface_name, full_name, interface_description):  # pylint:disable=arguments-differ
+    def run(  # pylint:disable=arguments-differ
+        self, device, interface_name, full_name, interface_description, int_count, uplink_count, total_count, gbic
+    ):
         """Run the job."""
         self.logger.info("Full name is %s", full_name)
         self.logger.info("Description is %s", interface_description)
+        self.logger.info("Total count is %s", total_count)
+        # A variable that was hidden is still given, holding its default
+        self.logger.info("GBIC type is %s", gbic)
 
 
 jobs = (

@@ -46,7 +46,7 @@ from nautobot.core.forms.constants import BOOLEAN_WITH_BLANK_CHOICES
 from nautobot.core.forms.fields import MultiValueCharField
 from nautobot.core.forms.forms import ConfirmationForm, EmbeddedActionsFormMixin
 from nautobot.core.forms.widgets import ClearableFileInput
-from nautobot.core.utils.data import render_jinja2
+from nautobot.core.utils.data import evaluate_jinja2_expression, render_jinja2
 from nautobot.dcim.models import Device, DeviceFamily, DeviceRedundancyGroup, DeviceType, Location, Platform
 from nautobot.extras.choices import (
     ApprovalWorkflowStateChoices,
@@ -1476,19 +1476,32 @@ class JobForm(BootstrapMixin, EmbeddedActionsFormMixin, forms.Form):
             if configure_for_form is not None:
                 configure_for_form(self, name)
 
-    def compose_values(self):
-        """
-        Render every composed variable (`StringVar(compose=...)`) from the values the form holds.
+    @staticmethod
+    def _default_value_of(field):
+        """What a hidden variable is given: its `default`, as the field would clean it, or None if it has none."""
+        default = field.initial() if callable(field.initial) else field.initial
+        if default is None:
+            return None
+        try:
+            return field.clean(default)
+        except ValidationError:
+            return None
 
-        Each template sees the Job's variables by name. A variable with no value yet -- not filled in, or not
-        valid -- renders as nothing, attributes included, so that a form which is only half filled in still
-        composes: this is what the live preview shows as the user types, as well as what a submission is
-        given. A composed variable sees those ahead of it in the form as already composed.
+    def get_dynamic_state(self):
+        """
+        Work out what the form's dynamic variables come to, from the values the form holds.
+
+        That is, which variables are hidden (`show_if`) and what every composed variable (`compose`) renders as.
+        Each expression and template sees the Job's variables by name. A variable with no value yet -- not
+        filled in, or not valid -- is undefined, attributes included, so that a form which is only half filled in
+        can still be resolved: this is what the form shows as the user types, as well as what a submission is
+        given. The variables are resolved in the order they have in the form, so one sees those ahead of it as
+        already resolved: composed, or hidden and so holding their default.
 
         The form must have been cleaned (`is_valid()`) first.
 
         Returns:
-            (tuple): `(values, errors)`, each a dict keyed by field name; a field is in one or the other.
+            (dict): `{"values": {name: composed value}, "hidden": [name, ...], "errors": {name: message}}`.
         """
         cleaned_data = getattr(self, "cleaned_data", {})
         context = {}
@@ -1500,13 +1513,25 @@ class JobForm(BootstrapMixin, EmbeddedActionsFormMixin, forms.Form):
             context[name] = jinja2.ChainableUndefined(name=name) if value is None else value
 
         values = {}
+        hidden = []
         errors = {}
         for name, field in self.fields.items():
+            show_if = getattr(field, "show_if", None)
+            if show_if and not self._is_shown(name, show_if, context, errors):
+                hidden.append(name)
+                # The user has no say in a variable they cannot see, so it holds its default, composed or not.
+                default = self._default_value_of(field)
+                context[name] = jinja2.ChainableUndefined(name=name) if default is None else default
+                continue
+
             template_code = getattr(field, "compose_template", None)
             if not template_code:
                 continue
             try:
                 values[name] = render_jinja2(template_code, context)
+            except jinja2.UndefinedError:
+                # It is composed from a variable with no value yet, in a way that needs one (`count | int`, say).
+                values[name] = ""
             except jinja2.TemplateError as exc:
                 # A syntax error, a sandbox violation and the like: the Job author's template is at fault.
                 errors[name] = f"Unable to compose this value: {exc.message or 'the template is not valid'}"
@@ -1518,29 +1543,58 @@ class JobForm(BootstrapMixin, EmbeddedActionsFormMixin, forms.Form):
                 continue
             if isinstance(context[name], jinja2.Undefined):
                 context[name] = values[name]
-        return values, errors
+        return {"values": values, "hidden": hidden, "errors": errors}
+
+    @staticmethod
+    def _is_shown(name, show_if, context, errors):
+        """Whether the variable `name` is shown, recording in `errors` an expression that cannot be evaluated."""
+        try:
+            return bool(evaluate_jinja2_expression(show_if, context))
+        except jinja2.UndefinedError:
+            # It depends on a variable with no value yet, in a way that needs one (`count | int`, say).
+            return False
+        except jinja2.TemplateError as exc:
+            # A syntax error, a sandbox violation and the like: the Job author's expression is at fault. The
+            # variable stays in view, as the place where that can be said.
+            errors[name] = f"Unable to decide whether to show this: {exc.message or 'the expression is not valid'}"
+        except Exception:
+            # Anything else was raised by a filter or other code that the expression called into.
+            logger.debug("Failed to evaluate show_if of Job variable %s", name, exc_info=True)
+            errors[name] = "Unable to decide whether to show this."
+        return True
 
     def clean(self):
-        """Give every composed variable its value, in place of whatever was (or was not) submitted for it."""
+        """Resolve the dynamic variables: give the hidden ones their default, and the composed ones their value."""
         cleaned_data = super().clean()
-        composed_fields = {
-            name: field for name, field in self.fields.items() if getattr(field, "compose_template", None)
-        }
-        # Nothing to compose from if some other variable is not valid, and the form is rejected as it is.
-        if not composed_fields or self.errors:
+        if not any(
+            getattr(field, "compose_template", None) or getattr(field, "show_if", None)
+            for field in self.fields.values()
+        ):
             return cleaned_data
 
-        values, errors = self.compose_values()
-        for name, field in composed_fields.items():
+        state = self.get_dynamic_state()
+        for name in state["hidden"]:
+            # Whatever was submitted for it, valid or not, is not its value.
+            self.errors.pop(name, None)
+            cleaned_data[name] = self._default_value_of(self.fields[name])
+        # Nothing to compose from if some other variable is not valid, and the form is rejected as it is.
+        if self.errors:
+            return cleaned_data
+
+        for name, field in self.fields.items():
+            if name in state["hidden"]:
+                continue
+            if name in state["errors"]:
+                self.add_error(name, state["errors"][name])
+                continue
+            if not getattr(field, "compose_template", None):
+                continue
             if field.compose_editable and cleaned_data.get(name):
                 # The user's own value, which has been validated as any other variable's is.
                 continue
-            if name in errors:
-                self.add_error(name, errors[name])
-                continue
             try:
                 # The field's own validation applies to what was composed just as it would to what was typed.
-                value = field.clean(values[name])
+                value = field.clean(state["values"][name])
             except ValidationError as exc:
                 self.add_error(name, exc)
                 continue

@@ -365,6 +365,7 @@ All Job variables support the following default options:
 - `label` - The field name to be displayed in the rendered form
 - `required` - Indicates whether the field is mandatory (all fields are required by default)
 - `widget` - The class of form widget to use (see the [Django documentation](https://docs.djangoproject.com/en/stable/ref/forms/widgets/))
+- `show_if` - A Jinja2 expression deciding whether the variable is shown in the form; see [Conditional Variables](#conditional-variables)
 
 ### `StringVar`
 
@@ -640,13 +641,12 @@ class CreateInterface(Job):
     interface_name = StringVar()
     full_name = StringVar(compose="{{ device }}-{{ interface_name }}")
 
-    def run(self, device, interface_name, full_name):
-        ...
+    def run(self, device, interface_name, full_name): ...
 ```
 
 With the device `nyc-rt01` selected, typing `GigabitEthernet10` as the interface name shows `nyc-rt01-GigabitEthernet10` as the full name, and that is the value `run()` receives.
 
-The template may refer to any variable defined on the Job, by its name. An `ObjectVar` is the object itself, so its attributes are available (`{{ device.location.name }}`), as are the usual [Jinja2 filters](../../user-guide/platform-functionality/template-filters.md) (`{{ interface_name | upper }}`). A variable that has no value yet, or whose value is not valid, composes as nothing rather than as an error, attributes included.
+The template may refer to any variable defined on the Job, by its name. An `ObjectVar` is the object itself, so its attributes are available (`{{ device.location.name }}`), as are the usual [Jinja2 filters](../../user-guide/platform-functionality/template-filters.md) (`{{ interface_name | upper }}`). A variable that has no value yet, or whose value is not valid, composes as nothing rather than as an error, attributes included. A variable that is hidden by [`show_if`](#conditional-variables) composes as its default.
 
 By default a composed variable is read-only: its value is always composed, and anything submitted for it is ignored. Set `compose_editable=True` to offer the composition as a suggestion that the user may overwrite:
 
@@ -665,6 +665,45 @@ A few things are worth knowing:
 - **The variable's own validation applies to the result.** `min_length`, `max_length`, `regex` and `required` are checked against the composed value just as they would be against a typed one.
 - **A composed variable may be composed from another**, provided that one comes before it in the form. A variable cannot be composed from itself.
 - **No custom template is needed.** This works in the Job's standard form and in the Job modal. It also works with a custom [`template_name`](#template_name), as long as that template renders the Job's form fields rather than writing its own inputs.
+
+### Conditional Variables
+
++++ 3.4.0
+
+Any variable can be shown only on a condition. Give it a `show_if` option holding a Jinja2 expression, and the form shows the variable while the expression is true and hides it while it is not, following the other variables as the user fills them in:
+
+```python
+class ProvisionSwitch(Job):
+    int_count = ChoiceVar(choices=(("12", "12"), ("24", "24"), ("48", "48")), default="24")
+    uplink_count = ChoiceVar(choices=(("2", "2"), ("4", "4")), default="4")
+    total_count = StringVar(compose="{{ int_count | int + uplink_count | int }}")
+    gbic = ChoiceVar(
+        choices=(("1G", "1G"), ("10G", "10G"), ("100G", "100G")),
+        default="1G",
+        show_if="total_count | int == 26",
+    )
+
+    def run(self, int_count, uplink_count, total_count, gbic): ...
+```
+
+Here the GBIC type is offered only while the interfaces and uplinks add up to 26.
+
+The expression is written bare, without `{{ }}`, and may refer to any variable defined on the Job by its name, exactly as a [`compose`](#composed-variables) template does: an `ObjectVar` is the object itself (`show_if="device.platform.name == 'ios'"`), a `BooleanVar` can be used as it is (`show_if="advanced"`), and Jinja2's operators and filters are available (`and`, `or`, `not`, `in`, `| int`, `| length`).
+
+There is no separate option for hiding. A variable that should be shown unless something holds is written with `not`:
+
+```python
+    serial_number = StringVar(show_if="not is_virtual")
+```
+
+A few things are worth knowing:
+
+- **A hidden variable is still given to `run()`, holding its `default`**, or `None` if it has no default. The user cannot see or change it, but the Job can use it. Whatever was entered for it before it was hidden, or submitted for it through the REST API, is ignored.
+- **A hidden variable is not validated.** In particular a `required` variable is only required while it is shown.
+- **The condition is decided by Nautobot, not by the browser**, at the same moments a composed variable is composed: each time the user pauses, and again when the Job is submitted. The REST API and scheduled Jobs follow the same rule.
+- **A variable with no value yet is undefined to the expression**, so a variable shown on another is hidden until that other one has a value.
+- **Variables are resolved in the order they have in the form.** A condition may depend on a composed variable or on another conditional variable, provided that one comes before it; a variable that is hidden counts as holding its default.
+- **The variable's row is what is hidden**, so a custom [`template_name`](#template_name) needs to render the Job's form fields with `render_field` or `render_form` for this to take effect in the browser. The value given to `run()` follows the rule above either way.
 
 ## Special Methods
 

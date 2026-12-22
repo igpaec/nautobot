@@ -1712,12 +1712,12 @@ class JobComposedVariablesTest(TestCase):
     def test_form_fields(self):
         """A composed field says so to the UI, and is read-only unless the Job says otherwise."""
         form = self.job_class.as_form()
-        compose_url = f"/extras/jobs/{self.job_class.class_path}/compose/"
+        form_state_url = f"/extras/jobs/{self.job_class.class_path}/form-state/"
 
         read_only = form.fields["full_name"]
         self.assertFalse(read_only.required)
         self.assertEqual(read_only.widget.attrs["data-nb-compose"], "true")
-        self.assertEqual(read_only.widget.attrs["data-nb-compose-url"], compose_url)
+        self.assertEqual(read_only.widget.attrs["data-nb-job-form-url"], form_state_url)
         self.assertIs(read_only.widget.attrs["readonly"], True)
         self.assertNotIn("data-nb-compose-editable", read_only.widget.attrs)
 
@@ -1725,14 +1725,14 @@ class JobComposedVariablesTest(TestCase):
         self.assertFalse(editable.required)
         self.assertEqual(editable.widget.attrs["data-nb-compose"], "true")
         self.assertEqual(editable.widget.attrs["data-nb-compose-editable"], "true")
-        self.assertEqual(editable.widget.attrs["data-nb-compose-url"], compose_url)
+        self.assertEqual(editable.widget.attrs["data-nb-job-form-url"], form_state_url)
         self.assertNotIn("readonly", editable.widget.attrs)
 
         self.assertEqual(form.fields["notes"].widget.attrs["data-nb-compose"], "true")
         for name in ("role", "interface_name"):
             with self.subTest(name=name):
                 self.assertNotIn("data-nb-compose", form.fields[name].widget.attrs)
-                self.assertNotIn("data-nb-compose-url", form.fields[name].widget.attrs)
+                self.assertNotIn("data-nb-job-form-url", form.fields[name].widget.attrs)
 
     def test_composed_when_omitted(self):
         """As a REST API or scheduled submission, which need not supply what is composed."""
@@ -1787,26 +1787,36 @@ class JobComposedVariablesTest(TestCase):
             self.job_class.validate_data({"role": self.role.pk})
         self.assertEqual(list(context.exception.message_dict), ["interface_name"])
 
-    def test_compose_values_of_incomplete_form(self):
+    def test_dynamic_state_of_incomplete_form(self):
         """What the live preview shows of a form that is still being filled in."""
         form = self.job_class.as_form({"interface_name": "Gi1"})
         self.assertFalse(form.is_valid())
-        values, errors = form.compose_values()
-        self.assertEqual(values, {"full_name": "-Gi1", "label": "-GI1", "role_name": "", "notes": "Gi1 ()"})
-        self.assertEqual(errors, {})
+        self.assertEqual(
+            form.get_dynamic_state(),
+            {
+                "values": {"full_name": "-Gi1", "label": "-GI1", "role_name": "", "notes": "Gi1 ()"},
+                "hidden": [],
+                "errors": {},
+            },
+        )
 
         # Nothing filled in at all
         form = self.job_class.as_form({})
         self.assertFalse(form.is_valid())
-        values, errors = form.compose_values()
-        self.assertEqual(values, {"full_name": "-", "label": "-", "role_name": "", "notes": " ()"})
-        self.assertEqual(errors, {})
+        self.assertEqual(
+            form.get_dynamic_state(),
+            {
+                "values": {"full_name": "-", "label": "-", "role_name": "", "notes": " ()"},
+                "hidden": [],
+                "errors": {},
+            },
+        )
 
-    def test_compose_values_sees_editable_submitted_value(self):
+    def test_dynamic_state_sees_editable_submitted_value(self):
         """An overwritten value is what a later composition would be given, were one composed from it."""
         form = self.job_class.as_form({"role": self.role.pk, "interface_name": "Gi1", "label": "my label"})
         self.assertTrue(form.is_valid())
-        values, _ = form.compose_values()
+        values = form.get_dynamic_state()["values"]
         # The composition itself is still reported, for the UI to go back to if the field is cleared
         self.assertEqual(values["label"], "CORE-GI1")
         self.assertEqual(form.cleaned_data["label"], "my label")
@@ -1820,9 +1830,9 @@ class JobComposedVariablesTest(TestCase):
 
         form = job_class.as_form({"interface_name": "Gi1"})
         form.is_valid()
-        values, errors = form.compose_values()
-        self.assertEqual(values, {})
-        self.assertIn("Unable to compose this value", errors["full_name"])
+        state = form.get_dynamic_state()
+        self.assertEqual(state["values"], {})
+        self.assertIn("Unable to compose this value", state["errors"]["full_name"])
 
     def test_serialized_for_execution(self):
         """The composed values are what the Job is run with."""
@@ -1843,6 +1853,145 @@ class JobComposedVariablesTest(TestCase):
         self.assertTrue(field.required)
         self.assertFalse(hasattr(field, "compose_template"))
         self.assertNotIn("data-nb-compose", field.widget.attrs)
+
+
+class JobConditionalVariablesTest(TestCase):
+    """Variables shown only on a condition: `show_if=...`."""
+
+    def setUp(self):
+        super().setUp()
+        self.job_class, self.job_model = get_job_class_and_model("conditional_vars", "TestConditionalVars")
+        # The interface and uplink counts at which `gbic` is shown, and at which it is not
+        self.shown = {"int_count": "24", "uplink_count": "2"}
+        self.not_shown = {"int_count": "24", "uplink_count": "4"}
+
+    def test_form_fields(self):
+        """A conditional field says so to the UI, as does the form field to the template rendering it."""
+        form = self.job_class.as_form()
+        form_state_url = f"/extras/jobs/{self.job_class.class_path}/form-state/"
+
+        for name, show_if in (
+            ("gbic", "total_count | int == 26"),
+            ("serial", "gbic == '10G'"),
+            ("notes", "advanced"),
+        ):
+            with self.subTest(name=name):
+                field = form.fields[name]
+                self.assertEqual(field.show_if, show_if)
+                self.assertEqual(field.widget.attrs["data-nb-show-if"], "true")
+                self.assertEqual(field.widget.attrs["data-nb-job-form-url"], form_state_url)
+
+        # What is shown on a condition is otherwise the field that it was declared as
+        self.assertTrue(form.fields["gbic"].required)
+        self.assertTrue(form.fields["serial"].required)
+        self.assertFalse(form.fields["notes"].required)
+
+        for name in ("int_count", "uplink_count", "advanced"):
+            with self.subTest(name=name):
+                self.assertFalse(hasattr(form.fields[name], "show_if"))
+                self.assertNotIn("data-nb-show-if", form.fields[name].widget.attrs)
+                self.assertNotIn("data-nb-job-form-url", form.fields[name].widget.attrs)
+
+    def test_hidden_variable_holds_its_default(self):
+        """Even one that is required, and whether or not it has a default to hold."""
+        data = self.job_class.validate_data(self.not_shown)
+        self.assertEqual(data["total_count"], "28")
+        self.assertEqual(data["gbic"], "1G")
+        self.assertIsNone(data["serial"])
+        self.assertIsNone(data["notes"])
+        # Composed from the hidden variables as they are given to the Job
+        self.assertEqual(data["summary"], "28/1G/")
+
+    def test_hidden_variable_ignores_submitted_value(self):
+        """Valid or not, as nothing the user can see was submitted."""
+        for gbic in ("10G", "no such choice"):
+            with self.subTest(gbic=gbic):
+                data = self.job_class.validate_data(
+                    {**self.not_shown, "gbic": gbic, "serial": "ABC123", "notes": "my notes"}
+                )
+                self.assertEqual(data["gbic"], "1G")
+                self.assertIsNone(data["serial"])
+                self.assertIsNone(data["notes"])
+                self.assertEqual(data["summary"], "28/1G/")
+
+    def test_shown_variable_keeps_submitted_value(self):
+        data = self.job_class.validate_data(
+            {**self.shown, "gbic": "10G", "serial": "ABC123", "advanced": True, "notes": "my notes"}
+        )
+        self.assertEqual(data["total_count"], "26")
+        self.assertEqual(data["gbic"], "10G")
+        self.assertEqual(data["serial"], "ABC123")
+        self.assertEqual(data["notes"], "my notes")
+        self.assertEqual(data["summary"], "26/10G/ABC123")
+
+    def test_shown_variable_is_validated(self):
+        # `serial` is shown, and required
+        with self.assertRaises(ValidationError) as context:
+            self.job_class.validate_data({**self.shown, "gbic": "10G"})
+        self.assertEqual(context.exception.message_dict, {"serial": ["This field is required."]})
+
+        # `gbic` is shown, and takes only its choices
+        with self.assertRaises(ValidationError) as context:
+            self.job_class.validate_data({**self.shown, "gbic": "no such choice"})
+        self.assertEqual(list(context.exception.message_dict), ["gbic"])
+
+    def test_shown_on_a_shown_variable_only(self):
+        """`serial` is shown while `gbic` is 10G, which while hidden it is not."""
+        data = self.job_class.validate_data({**self.shown, "gbic": "1G"})
+        self.assertIsNone(data["serial"])
+        self.assertEqual(data["summary"], "26/1G/")
+
+    def test_dynamic_state(self):
+        """What the form shows as it is filled in."""
+        for data, hidden in (
+            (self.not_shown, ["gbic", "serial", "notes"]),
+            (self.shown, ["serial", "notes"]),
+            ({**self.shown, "gbic": "10G", "advanced": "on"}, []),
+            # Hidden for as long as what it is shown on has no value
+            ({}, ["gbic", "serial", "notes"]),
+        ):
+            with self.subTest(data=data):
+                form = self.job_class.as_form(data)
+                form.is_valid()
+                state = form.get_dynamic_state()
+                self.assertEqual(state["hidden"], hidden)
+                self.assertEqual(state["errors"], {})
+
+        form = self.job_class.as_form({**self.shown, "gbic": "10G", "serial": "ABC123"})
+        self.assertTrue(form.is_valid())
+        self.assertEqual(form.get_dynamic_state()["values"], {"total_count": "26", "summary": "26/10G/ABC123"})
+
+    def test_expression_error(self):
+        """A variable whose expression cannot be evaluated is shown, as the place to say so."""
+        job_class, _ = get_job_class_and_model("conditional_vars", "TestConditionalBadExpression")
+        with self.assertRaises(ValidationError) as context:
+            job_class.validate_data({"interface_name": "Gi1"})
+        self.assertEqual(list(context.exception.message_dict), ["full_name"])
+        self.assertIn("Unable to decide whether to show this", context.exception.message_dict["full_name"][0])
+
+        form = job_class.as_form({"interface_name": "Gi1"})
+        form.is_valid()
+        state = form.get_dynamic_state()
+        self.assertEqual(state["hidden"], [])
+        self.assertIn("Unable to decide whether to show this", state["errors"]["full_name"])
+
+    def test_serialized_for_execution(self):
+        """A hidden variable is given to the Job all the same."""
+        data = self.job_class.validate_data(self.not_shown)
+        job_kwargs = self.job_class.serialize_data(self.job_class.prepare_job_kwargs(data))
+        self.assertEqual(job_kwargs["gbic"], "1G")
+        self.assertIn("serial", job_kwargs)
+        self.assertIsNone(job_kwargs["serial"])
+
+    def test_variable_arguments(self):
+        with self.assertRaises(TypeError):
+            StringVar(show_if=True)
+        with self.assertRaises(TypeError):
+            BooleanVar(show_if=["advanced"])
+        # Not conditional, so an ordinary field
+        field = StringVar().as_field()
+        self.assertFalse(hasattr(field, "show_if"))
+        self.assertNotIn("data-nb-show-if", field.widget.attrs)
 
 
 class JobButtonReceiverTransactionTest(TransactionTestCase):

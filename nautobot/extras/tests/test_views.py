@@ -7057,21 +7057,22 @@ class JobTestCase(
         for run_url in self.extra_run_urls:
             self.assertHttpStatus(self.client.get(run_url), 404, msg=run_url)
 
-    def _compose_url_and_role(self):
-        job_model = Job.objects.get(job_class_name="TestComposeVars")
-        url = reverse("extras:job_compose_by_class_path", kwargs={"class_path": job_model.class_path})
-        return url, Role.objects.create(name="Compose Role")
+    @staticmethod
+    def _form_state_url(job_class_name):
+        job_model = Job.objects.get(job_class_name=job_class_name)
+        return reverse("extras:job_form_state_by_class_path", kwargs={"class_path": job_model.class_path})
 
     @override_settings(EXEMPT_VIEW_PERMISSIONS=[])
-    def test_compose_without_permission(self):
-        url, role = self._compose_url_and_role()
-        response = self.client.post(url, {"role": role.pk, "interface_name": "Gi1"})
+    def test_form_state_without_permission(self):
+        url = self._form_state_url("TestComposeVars")
+        response = self.client.post(url, {"interface_name": "Gi1"})
         self.assertHttpStatus(response, 403)
 
     @override_settings(EXEMPT_VIEW_PERMISSIONS=[])
-    def test_compose(self):
-        """The live preview of composed Job variables, of a form that may be only partly filled in."""
-        url, role = self._compose_url_and_role()
+    def test_form_state_composed(self):
+        """What a Job's composed variables come to, of a form that may be only partly filled in."""
+        url = self._form_state_url("TestComposeVars")
+        role = Role.objects.create(name="Compose Role")
         self.add_permissions("extras.run_job", "extras.view_role")
 
         response = self.client.post(url, {"role": role.pk, "interface_name": "Gi1", "full_name": "stale"})
@@ -7085,6 +7086,7 @@ class JobTestCase(
                     "role_name": "Compose Role",
                     "notes": "Gi1 (Compose Role)",
                 },
+                "hidden": [],
                 "errors": {},
             },
         )
@@ -7094,16 +7096,53 @@ class JobTestCase(
         self.assertHttpStatus(response, 200)
         self.assertEqual(
             response.json(),
-            {"values": {"full_name": "-", "label": "-", "role_name": "", "notes": " ()"}, "errors": {}},
+            {
+                "values": {"full_name": "-", "label": "-", "role_name": "", "notes": " ()"},
+                "hidden": [],
+                "errors": {},
+            },
         )
 
         # Only a POST is answered
         self.assertHttpStatus(self.client.get(url), 405)
 
     @override_settings(EXEMPT_VIEW_PERMISSIONS=[])
-    def test_compose_does_not_reveal_unviewable_object(self):
+    def test_form_state_hidden(self):
+        """Which of a Job's conditional variables are hidden, of a form that may be only partly filled in."""
+        url = self._form_state_url("TestConditionalVars")
+        self.add_permissions("extras.run_job")
+
+        response = self.client.post(url, {"int_count": "24", "uplink_count": "4", "gbic": "10G"})
+        self.assertHttpStatus(response, 200)
+        self.assertEqual(
+            response.json(),
+            {
+                "values": {"total_count": "28", "summary": "28/1G/"},
+                "hidden": ["gbic", "serial", "notes"],
+                "errors": {},
+            },
+        )
+
+        response = self.client.post(url, {"int_count": "24", "uplink_count": "2", "gbic": "10G", "advanced": "on"})
+        self.assertHttpStatus(response, 200)
+        self.assertEqual(
+            response.json(),
+            {"values": {"total_count": "26", "summary": "26/10G/"}, "hidden": [], "errors": {}},
+        )
+
+        # Nothing filled in yet
+        response = self.client.post(url, {})
+        self.assertHttpStatus(response, 200)
+        self.assertEqual(
+            response.json(),
+            {"values": {"total_count": "", "summary": "/1G/"}, "hidden": ["gbic", "serial", "notes"], "errors": {}},
+        )
+
+    @override_settings(EXEMPT_VIEW_PERMISSIONS=[])
+    def test_form_state_does_not_reveal_unviewable_object(self):
         """An object that the user may not view composes as though it had not been chosen."""
-        url, role = self._compose_url_and_role()
+        url = self._form_state_url("TestComposeVars")
+        role = Role.objects.create(name="Compose Role")
         self.add_permissions("extras.run_job")
 
         response = self.client.post(url, {"role": role.pk, "interface_name": "Gi1"})
@@ -7112,21 +7151,45 @@ class JobTestCase(
         self.assertNotIn("Compose Role", response.content.decode(response.charset))
 
     @override_settings(EXEMPT_VIEW_PERMISSIONS=[])
-    def test_compose_template_error(self):
-        job_model = Job.objects.get(job_class_name="TestComposeBadTemplate")
-        url = reverse("extras:job_compose_by_class_path", kwargs={"class_path": job_model.class_path})
+    def test_form_state_errors(self):
+        """A template or an expression that cannot be evaluated is reported against its variable."""
         self.add_permissions("extras.run_job")
 
-        response = self.client.post(url, {"interface_name": "Gi1"})
+        response = self.client.post(self._form_state_url("TestComposeBadTemplate"), {"interface_name": "Gi1"})
         self.assertHttpStatus(response, 200)
         self.assertEqual(response.json()["values"], {})
         self.assertIn("Unable to compose this value", response.json()["errors"]["full_name"])
 
+        response = self.client.post(self._form_state_url("TestConditionalBadExpression"), {"interface_name": "Gi1"})
+        self.assertHttpStatus(response, 200)
+        self.assertEqual(response.json()["hidden"], [])
+        self.assertIn("Unable to decide whether to show this", response.json()["errors"]["full_name"])
+
     @override_settings(EXEMPT_VIEW_PERMISSIONS=[])
-    def test_compose_unknown_job(self):
+    def test_form_state_unknown_job(self):
         self.add_permissions("extras.run_job")
-        url = reverse("extras:job_compose_by_class_path", kwargs={"class_path": "no_such_module.NoSuchJob"})
+        url = reverse("extras:job_form_state_by_class_path", kwargs={"class_path": "no_such_module.NoSuchJob"})
         self.assertHttpStatus(self.client.post(url, {}), 404)
+
+    def test_conditional_field_row_starts_hidden(self):
+        """The row of a conditional variable is rendered hidden, for the UI to reveal once it has asked."""
+        self.add_permissions("extras.run_job")
+        job_model = Job.objects.get(job_class_name="TestConditionalVars")
+        response = self.client.get(reverse("extras:job_run", kwargs={"pk": job_model.pk}))
+        self.assertHttpStatus(response, 200)
+        content = response.content.decode(response.charset)
+        for name in ("gbic", "serial", "notes"):
+            with self.subTest(name=name):
+                row = re.search(
+                    rf'<div id="id_{name}-container" class="([^"]*)" data-nb-show-if-row="{name}">', content
+                )
+                self.assertIsNotNone(row)
+                self.assertIn("d-none", row.group(1).split())
+        for name in ("int_count", "total_count", "advanced"):
+            with self.subTest(name=name):
+                row = re.search(rf'<div id="id_{name}-container" class="([^"]*)">', content)
+                self.assertIsNotNone(row)
+                self.assertNotIn("d-none", row.group(1).split())
 
     @override_settings(EXEMPT_VIEW_PERMISSIONS=[])
     def test_run_without_permission(self):

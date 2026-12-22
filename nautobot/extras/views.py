@@ -3506,17 +3506,18 @@ class JobUIViewSet(NautobotUIViewSet):
         # Only a POST is answered. GET is routed here as well so that it can be refused as such: a method that the
         # route does not name falls through to a view with nothing to render, which is an error rather than a 405.
         methods=["get", "post"],
-        url_path=r"(?P<class_path>[^/]*\.[^/]+|[^/]+/[^/]+/[^/]+)/compose",
-        url_name="compose_by_class_path",
+        url_path=r"(?P<class_path>[^/]*\.[^/]+|[^/]+/[^/]+/[^/]+)/form-state",
+        url_name="form_state_by_class_path",
         custom_view_base_action="run",
     )
-    def compose_by_class_path(self, request, class_path=None):
+    def form_state_by_class_path(self, request, class_path=None):
         """
-        Compose a Job's composed variables (`StringVar(compose=...)`) from a form that is still being filled in.
+        Resolve a Job form's dynamic variables from a form that is still being filled in.
 
-        Takes the Job form's fields as they stand and answers with what each composed variable comes to, for
-        the UI bundle's `job-compose.js` to show as the user types. Nothing is run or saved, and the form need
-        not be valid: a variable that is not, or has no value yet, simply composes as nothing.
+        Takes the Job form's fields as they stand and answers with what each composed variable
+        (`StringVar(compose=...)`) comes to and which variables are hidden (`show_if=...`), for the UI bundle's
+        `job-form.js` to show as the user types. Nothing is run or saved, and the form need not be valid: a
+        variable that is not, or has no value yet, is simply undefined to the others.
         """
         if request.method != "POST":
             return HttpResponseNotAllowed(["POST"])
@@ -3525,13 +3526,12 @@ class JobUIViewSet(NautobotUIViewSet):
         job_class = get_job(job_model.class_path) or get_job(job_model.class_path, reload=True)
         if job_class is None:
             raise Http404
-        # Files play no part in a composition, and are not sent.
+        # Files play no part in this, and are not sent.
         job_form = job_class.as_form(request.POST)
         # Object variables only accept objects that the user may view
         restrict_form_fields(job_form, request.user)
         job_form.is_valid()
-        values, errors = job_form.compose_values()
-        return JsonResponse({"values": values, "errors": errors})
+        return JsonResponse(job_form.get_dynamic_state())
 
 
 class JobQueueUIViewSet(NautobotUIViewSet):
