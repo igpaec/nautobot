@@ -630,6 +630,17 @@ class JobTransactionTest(TransactionTestCase):
         self.request.id = uuid.uuid4()
         self.request.user = self.user
 
+    def test_run_with_hidden_required_variable(self):
+        """A conditional variable that is hidden, required and without a default is no reason not to run the Job."""
+        job_class, _ = get_job_class_and_model("conditional_vars", "TestConditionalVars")
+        data = job_class.validate_data({"int_count": "24", "uplink_count": "4"})
+        self.assertIsNone(data["serial"])
+        job_result = create_job_result_and_run_job(
+            "conditional_vars", "TestConditionalVars", **job_class.serialize_data(job_class.prepare_job_kwargs(data))
+        )
+        self.assertJobResultStatus(job_result)
+        self.assertEqual(job_result.result, "28/1G/")
+
     def test_bulk_delete_system_jobs_fail(self):
         system_job_queryset = Job.objects.filter(module_name__startswith="nautobot.")
         pk_list = [str(pk) for pk in system_job_queryset.values_list("pk", flat=True)[:3]]
@@ -1834,12 +1845,49 @@ class JobComposedVariablesTest(TestCase):
         self.assertEqual(state["values"], {})
         self.assertIn("Unable to compose this value", state["errors"]["full_name"])
 
+    def test_composed_value_is_text_not_html(self):
+        role = models.Role.objects.create(name="R&D")
+        data = self.job_class.validate_data({"role": role.pk, "interface_name": "Gi<1>"})
+        self.assertEqual(data["full_name"], "R&D-Gi<1>")
+        # Nor is it escaped on its way into another composition
+        self.assertEqual(data["label"], "R&D-GI<1>")
+        self.assertEqual(data["notes"], "Gi<1> (R&D)")
+
+    def test_empty_relation_composes_as_nothing(self):
+        """A relation with nothing at the end of it leaves a gap, not the whole value empty."""
+        job_class, _ = get_job_class_and_model("compose_vars", "TestComposeThroughRelation")
+        location = Location.objects.create(
+            name="Compose Location",
+            location_type=LocationType.objects.create(name="Compose Location Type"),
+            status=models.Status.objects.get_for_model(Location).first(),
+        )
+        data = job_class.validate_data({"location": location.pk})
+        self.assertEqual(data["path"], "Compose Location//")
+
+    def test_unknown_name(self):
+        """A name that is not a variable of the Job is the Job author's slip, and is said to be."""
+        job_class, _ = get_job_class_and_model("compose_vars", "TestComposeUnknownName")
+        message = "Unable to compose this value: this Job has no variable named interface_nmae"
+        with self.assertRaises(ValidationError) as context:
+            job_class.validate_data({"interface_name": "Gi1"})
+        self.assertEqual(context.exception.message_dict, {"full_name": [message]})
+
+        form = job_class.as_form({"interface_name": "Gi1"})
+        self.assertEqual(form.get_dynamic_state(), {"values": {}, "hidden": [], "errors": {"full_name": message}})
+
     def test_serialized_for_execution(self):
         """The composed values are what the Job is run with."""
         data = self.job_class.validate_data(self.data)
         job_kwargs = self.job_class.serialize_data(self.job_class.prepare_job_kwargs(data))
         self.assertEqual(job_kwargs["full_name"], "Core-Gi1")
         self.assertEqual(job_kwargs["label"], "CORE-GI1")
+
+    def test_deserialized_without_a_value(self):
+        """A composed variable may be given as nothing, as the form is what composes it; another required one not."""
+        data = self.job_class.deserialize_data({**self.data, "full_name": None})
+        self.assertIsNone(data["full_name"])
+        with self.assertRaises(ValidationError):
+            self.job_class.deserialize_data({**self.data, "interface_name": None})
 
     def test_variable_arguments(self):
         with self.assertRaises(TypeError):
@@ -1994,6 +2042,8 @@ class JobConditionalVariablesTest(TestCase):
         self.assertEqual(job_kwargs["gbic"], "1G")
         self.assertIn("serial", job_kwargs)
         self.assertIsNone(job_kwargs["serial"])
+        # Required and without a default as it is, it is given to the Job as nothing when the Job is run
+        self.assertIsNone(self.job_class.deserialize_data(job_kwargs)["serial"])
 
     def test_variable_arguments(self):
         with self.assertRaises(TypeError):

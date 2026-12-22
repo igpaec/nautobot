@@ -646,7 +646,7 @@ class CreateInterface(Job):
 
 With the device `nyc-rt01` selected, typing `GigabitEthernet10` as the interface name shows `nyc-rt01-GigabitEthernet10` as the full name, and that is the value `run()` receives.
 
-The template may refer to any variable defined on the Job, by its name. An `ObjectVar` is the object itself, so its attributes are available (`{{ device.location.name }}`), as are the usual [Jinja2 filters](../../user-guide/platform-functionality/template-filters.md) (`{{ interface_name | upper }}`). A variable that has no value yet, or whose value is not valid, composes as nothing rather than as an error, attributes included. A variable that is hidden by [`show_if`](#conditional-variables) composes as its default.
+The template may refer to any variable defined on the Job, by its name. An `ObjectVar` is the object itself, so its attributes are available (`{{ device.location.name }}`), as are the usual [Jinja2 filters](../../user-guide/platform-functionality/template-filters.md) (`{{ interface_name | upper }}`). A variable that has no value yet, or whose value is not valid, composes as nothing rather than as an error, attributes included, and so does a relation with nothing at the end of it (`{{ device.primary_ip4.address }}` of a device with no primary IP). A name that is not a variable of the Job is reported as an error on the composed variable. A variable that is hidden by [`show_if`](#conditional-variables) composes as its default.
 
 By default a composed variable is read-only: its value is always composed, and anything submitted for it is ignored. Set `compose_editable=True` to offer the composition as a suggestion that the user may overwrite:
 
@@ -657,11 +657,12 @@ By default a composed variable is read-only: its value is always composed, and a
     )
 ```
 
-An editable variable follows the composition until the user types a value of their own, which is then what the Job receives. Clearing the field goes back to the composition.
+An editable variable follows the composition until the user types a value of their own, which is then what the Job receives. Clearing the field goes back to the composition. A suggestion that the user leaves as it is is composed again when the Job is submitted, like a read-only one.
 
 A few things are worth knowing:
 
 - **The value is composed by Nautobot, not by the browser.** The form asks for it each time the user pauses, and it is composed again when the Job is submitted, so what the form shows is what `run()` is given. The same holds for the REST API and for scheduled Jobs, which need not supply a composed variable at all.
+- **The result is plain text.** It is not HTML-escaped, so a device named `R&D` composes as `R&D`.
 - **The variable's own validation applies to the result.** `min_length`, `max_length`, `regex` and `required` are checked against the composed value just as they would be against a typed one.
 - **A composed variable may be composed from another**, provided that one comes before it in the form. A variable cannot be composed from itself.
 - **No custom template is needed.** This works in the Job's standard form and in the Job modal. It also works with a custom [`template_name`](#template_name), as long as that template renders the Job's form fields rather than writing its own inputs.

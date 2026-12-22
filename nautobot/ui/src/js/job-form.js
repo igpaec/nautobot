@@ -30,7 +30,6 @@ const ERROR_ATTRIBUTE = 'data-nb-job-form-error';
  * renders the field in, which starts out hidden.
  */
 const CONDITIONAL_SELECTOR = '[data-nb-show-if]';
-const ROW_SELECTOR = '[id$="-container"]';
 
 // Marks the controls of a hidden row that were disabled here, as opposed to those the server rendered disabled.
 const DISABLED_ATTRIBUTE = 'data-nb-job-form-disabled';
@@ -39,10 +38,30 @@ const CONTROL_SELECTOR = 'button, input, select, textarea';
 // How long the user must pause before the server is asked.
 const DEBOUNCE_MS = 250;
 
+/*
+ * How many times in a row the server is asked on its own account, i.e. because its answer changed what the form
+ * submits (see `update`). More than enough for a chain of conditions to settle, and an end to one that never would.
+ */
+const MAX_PASSES = 5;
+
 // Per form: the timer counting down to the next request, the request in flight, and the last one answered.
 const timers = new WeakMap();
 const requests = new WeakMap();
 const answers = new WeakMap();
+
+/*
+ * A composed field that holds the composition it was last given submits nothing, here and when the form is submitted
+ * for good, and so leaves the server to compose it. What it holds may be out of date -- the user can be quicker than
+ * the answer -- and is in any case not a value of the user's own, which is what the server takes a submitted value of
+ * an editable field to be.
+ */
+const onFormData = ({ formData, target: form }) => {
+  form.querySelectorAll(COMPOSED_SELECTOR).forEach((field) => {
+    if (formData.has(field.name) && field.value === field.getAttribute(LAST_ATTRIBUTE)) {
+      formData.set(field.name, '');
+    }
+  });
+};
 
 /*
  * The form as it stands, as a query string. Files play no part in this and are left out. A field that the Job modal
@@ -119,7 +138,8 @@ const showRow = (row, isShown) => {
 
 const showRows = (form, isShown) =>
   form.querySelectorAll(CONDITIONAL_SELECTOR).forEach((field) => {
-    const row = field.closest(ROW_SELECTOR);
+    // The field's own row and nothing else: a template that lays the field out some other way has no row to hide.
+    const row = field.id ? field.closest(`#${CSS.escape(`${field.id}-container`)}`) : null;
     if (row) {
       showRow(row, isShown(field.name));
     }
@@ -138,21 +158,22 @@ const showState = (form, { errors = {}, hidden = [], values = {} }) => {
   form.querySelectorAll(`[${URL_ATTRIBUTE}]`).forEach((field) => showError(field, errors[field.name] ?? null));
 };
 
-const update = async (form) => {
+const ask = async (url, body, signal) => {
+  const response = await fetch(url, {
+    body,
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    method: 'POST',
+    signal,
+  });
+  if (!response.ok) {
+    throw new Error(`${response.status} ${response.statusText}`);
+  }
+  return response.json();
+};
+
+const update = async (form, passes = MAX_PASSES) => {
   const url = form.querySelector(`[${URL_ATTRIBUTE}]`)?.getAttribute(URL_ATTRIBUTE);
   if (!url) {
-    return;
-  }
-
-  /*
-   * Typing in a field and then leaving it are two edits of the same form, so the answer to the first is shown again
-   * rather than asked for again. Showing it again matters: it is what brings an editable field up to date when the
-   * user leaves it (see `showValue`).
-   */
-  const body = serialize(form);
-  const answer = answers.get(form);
-  if (answer?.body === body) {
-    showState(form, answer.state);
     return;
   }
 
@@ -161,22 +182,20 @@ const update = async (form) => {
   const controller = new AbortController();
   requests.set(form, controller);
 
+  const body = serialize(form);
   try {
-    const response = await fetch(url, {
-      body,
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      method: 'POST',
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      throw new Error(`${response.status} ${response.statusText}`);
+    /*
+     * Typing in a field and then leaving it are two edits of the same form, so the answer to the first is shown
+     * again rather than asked for again. Showing it again matters: it is what brings an editable field up to date
+     * when the user leaves it (see `showValue`).
+     */
+    const answer = answers.get(form);
+    const state = answer?.body === body ? answer.state : await ask(url, body, controller.signal);
+    if (controller.signal.aborted) {
+      return;
     }
-
-    const state = await response.json();
-    if (!controller.signal.aborted) {
-      answers.set(form, { body, state });
-      showState(form, state);
-    }
+    answers.set(form, { body, state });
+    showState(form, state);
   } catch (error) {
     if (error.name !== 'AbortError') {
       /*
@@ -187,6 +206,15 @@ const update = async (form) => {
       // eslint-disable-next-line no-console
       console.error('Unable to update the Job form:', error);
     }
+    return;
+  }
+
+  /*
+   * A hidden row submits nothing, so the answer that reveals one was worked out without its value, and whatever is
+   * composed from or shown on that value is yet to be resolved. Ask again, now that the form submits something else.
+   */
+  if (passes > 1 && serialize(form) !== body) {
+    await update(form, passes - 1);
   }
 };
 
@@ -229,6 +257,7 @@ export const initializeJobForm = () => {
    */
   $(document).on('input change', 'form', onEdit);
   document.addEventListener('focusout', onFocusOut);
+  document.addEventListener('formdata', onFormData);
 
   /*
    * Resolve what a form already holds: defaults, values from the URL, or a submission that was rejected. htmx raises

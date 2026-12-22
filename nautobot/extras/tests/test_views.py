@@ -7166,6 +7166,14 @@ class JobTestCase(
         self.assertIn("Unable to decide whether to show this", response.json()["errors"]["full_name"])
 
     @override_settings(EXEMPT_VIEW_PERMISSIONS=[])
+    def test_form_state_reloads_job_code(self):
+        """As the run form does, so that what is shown is worked out from the code the form was rendered from."""
+        self.add_permissions("extras.run_job")
+        url = self._form_state_url("TestComposeVars")
+        with mock.patch("nautobot.extras.views.get_job", wraps=views.get_job) as mock_get_job:
+            self.assertHttpStatus(self.client.post(url, {"interface_name": "Gi1"}), 200)
+        mock_get_job.assert_called_once_with("compose_vars.TestComposeVars", reload=True)
+
     def test_form_state_unknown_job(self):
         self.add_permissions("extras.run_job")
         url = reverse("extras:job_form_state_by_class_path", kwargs={"class_path": "no_such_module.NoSuchJob"})

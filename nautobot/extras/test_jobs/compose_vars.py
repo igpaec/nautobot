@@ -1,4 +1,5 @@
 from nautobot.core.celery import register_jobs
+from nautobot.dcim.models import Location
 from nautobot.extras.jobs import Job, ObjectVar, StringVar, TextVar
 from nautobot.extras.models import Role
 
@@ -30,4 +31,24 @@ class TestComposeBadTemplate(Job):
         return full_name
 
 
-register_jobs(TestComposeVars, TestComposeBadTemplate)
+class TestComposeThroughRelation(Job):
+    """A variable composed through relations that may be empty."""
+
+    location = ObjectVar(model=Location)
+    path = StringVar(compose="{{ location.name }}/{{ location.tenant.name }}/{{ location.tenant.tenant_group.name }}")
+
+    def run(self, location, path):  # pylint: disable=arguments-differ
+        return path
+
+
+class TestComposeUnknownName(Job):
+    """A composed variable whose template names something that is not a variable of the Job."""
+
+    interface_name = StringVar()
+    full_name = StringVar(compose="{{ interface_nmae }}-{{ interface_name }}")
+
+    def run(self, interface_name, full_name):  # pylint: disable=arguments-differ
+        return full_name
+
+
+register_jobs(TestComposeVars, TestComposeBadTemplate, TestComposeThroughRelation, TestComposeUnknownName)

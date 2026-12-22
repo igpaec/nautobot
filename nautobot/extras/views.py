@@ -3522,8 +3522,9 @@ class JobUIViewSet(NautobotUIViewSet):
         if request.method != "POST":
             return HttpResponseNotAllowed(["POST"])
         job_model = self._get_job_model_or_404(class_path=class_path)
-        # Asked for on every pause in typing, so only reload the Job's code if this process has yet to load it.
-        job_class = get_job(job_model.class_path) or get_job(job_model.class_path, reload=True)
+        # Reloaded as it is for the form itself, which another process may have rendered from newer code than this
+        # one holds: what is shown here is to be what the Job is given when the form is submitted.
+        job_class = get_job(job_model.class_path, reload=True)
         if job_class is None:
             raise Http404
         # Files play no part in this, and are not sent.

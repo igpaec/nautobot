@@ -1,5 +1,7 @@
 """Page object for a Job's run form (/extras/jobs/<class_path>/run/)."""
 
+import re
+
 from playwright.sync_api import expect
 
 from nautobot.playwright.base_page import BasePage
@@ -11,6 +13,10 @@ class JobRunPage(BasePage):
     def navigate(self, class_path):
         """Go to the run form of the Job with the given *class_path*, e.g. `example_app.jobs.ExampleJob`."""
         self._goto(f"/extras/jobs/{class_path}/run/")
+
+    def stop_following(self):
+        """Cut the form off from the server's answers from here on, as for a user who is quicker than they are."""
+        self.page.route(re.compile(r"/form-state/$"), lambda route: route.abort())
 
     def field(self, field_name):
         """Locator for the text input or textarea named *field_name*."""

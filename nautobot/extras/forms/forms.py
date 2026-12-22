@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from functools import lru_cache
 import inspect
 import json
 import logging
@@ -12,10 +13,12 @@ from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.core.validators import MinValueValidator
 from django.db.models.fields import TextField
 from django.forms import inlineformset_factory, ModelMultipleChoiceField, MultipleHiddenInput
+from django.template import engines
 from django.urls.base import reverse, reverse_lazy
 from django.utils.html import format_html
 from django.utils.timezone import get_current_timezone_name
 import jinja2
+from jinja2 import meta as jinja2_meta
 
 from nautobot.core.constants import CHARFIELD_MAX_LENGTH
 from nautobot.core.forms import (
@@ -46,7 +49,6 @@ from nautobot.core.forms.constants import BOOLEAN_WITH_BLANK_CHOICES
 from nautobot.core.forms.fields import MultiValueCharField
 from nautobot.core.forms.forms import ConfirmationForm, EmbeddedActionsFormMixin
 from nautobot.core.forms.widgets import ClearableFileInput
-from nautobot.core.utils.data import render_jinja2
 from nautobot.dcim.models import Device, DeviceFamily, DeviceRedundancyGroup, DeviceType, Location, Platform
 from nautobot.extras.choices import (
     ApprovalWorkflowStateChoices,
@@ -1459,6 +1461,35 @@ class ImageAttachmentForm(BootstrapMixin, forms.ModelForm):
 #
 
 
+def _get_compose_jinja2_environment():
+    """Jinja2 environment that a composed Job variable (`StringVar(compose=...)`) is rendered in.
+
+    An overlay of the standard environment, so the sandbox, filters and globals are all preserved,
+    differing in two ways:
+
+    - `autoescape` is off, because the result is a value handed to the Job, not HTML, and would
+      otherwise compose a device named `R&D` as `R&amp;D`.
+    - `undefined` is `ChainableUndefined`, so that a value missing anywhere in a dotted lookup
+      (`device.primary_ip4.address` of a device with no primary IP) composes as nothing, rather
+      than failing the template as a whole.
+    """
+    parent = engines["jinja"].env
+    # Cached on the parent environment so that reconfiguring the template engine, as
+    # `override_settings` does in tests, yields a fresh overlay rather than a stale one.
+    overlay = getattr(parent, "_nautobot_job_compose_overlay", None)
+    if overlay is None:
+        overlay = parent.overlay(autoescape=False, undefined=jinja2.ChainableUndefined)
+        parent._nautobot_job_compose_overlay = overlay
+    return overlay
+
+
+@lru_cache(maxsize=1024)
+def _compile_compose_template(environment, template_code):
+    """Compile a composed Job variable's template, returning it and the names that it looks up."""
+    names = frozenset(jinja2_meta.find_undeclared_variables(environment.parse(template_code)))
+    return environment.from_string(template_code), names
+
+
 class JobForm(BootstrapMixin, EmbeddedActionsFormMixin, forms.Form):
     """
     This form is used to render the user input fields for a Job class. Its fields are dynamically
@@ -1518,6 +1549,7 @@ class JobForm(BootstrapMixin, EmbeddedActionsFormMixin, forms.Form):
                 value = None
             context[name] = as_context_value(name, value)
 
+        environment = _get_compose_jinja2_environment()
         values = {}
         hidden = {}
         errors = {}
@@ -1533,7 +1565,14 @@ class JobForm(BootstrapMixin, EmbeddedActionsFormMixin, forms.Form):
             if not template_code:
                 continue
             try:
-                values[name] = render_jinja2(template_code, context)
+                template, names = _compile_compose_template(environment, template_code)
+                unknown_names = names - context.keys() - environment.globals.keys()
+                if unknown_names:
+                    # Nothing would ever be composed from it, which is the Job author's slip to hear about.
+                    variables = ", ".join(sorted(unknown_names))
+                    errors[name] = f"Unable to compose this value: this Job has no variable named {variables}"
+                    continue
+                values[name] = template.render(context)
             except jinja2.UndefinedError:
                 # It is composed from a variable with no value yet, in a way that needs one (`count | int`, say).
                 values[name] = ""

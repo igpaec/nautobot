@@ -528,6 +528,10 @@ class ExampleDynamicFormJob(Job):
         default="1G",
         show_if="total_count | int == 26",
     )
+    summary = StringVar(
+        description="Composed from the total count and the GBIC type, whether that is shown or not; read-only",
+        compose="{{ total_count }} ports, {{ gbic }} GBIC",
+    )
 
     class Meta:
         name = "Example Job with a dynamic form"
@@ -535,7 +539,16 @@ class ExampleDynamicFormJob(Job):
         has_sensitive_variables = False
 
     def run(  # pylint:disable=arguments-differ
-        self, device, interface_name, full_name, interface_description, int_count, uplink_count, total_count, gbic
+        self,
+        device,
+        interface_name,
+        full_name,
+        interface_description,
+        int_count,
+        uplink_count,
+        total_count,
+        gbic,
+        summary,
     ):
         """Run the job."""
         self.logger.info("Full name is %s", full_name)
@@ -543,6 +556,7 @@ class ExampleDynamicFormJob(Job):
         self.logger.info("Total count is %s", total_count)
         # A variable that was hidden is still given, holding its default
         self.logger.info("GBIC type is %s", gbic)
+        self.logger.info("Summary is %s", summary)
 
 
 jobs = (

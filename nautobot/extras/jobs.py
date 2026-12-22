@@ -748,7 +748,9 @@ class BaseJob:
                 continue
 
             if value is None:
-                if var.field_attrs.get("required"):
+                # A variable that the Job's form resolves itself may well be without a value: a conditional one
+                # that is hidden and has no default, or a composed one, whose value the form has yet to compose.
+                if var.field_attrs.get("required") and not (var.show_if or var.compose):
                     raise ValidationError(f"{field_name} is a required field")
                 else:
                     return_data[field_name] = value

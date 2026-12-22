@@ -48,6 +48,31 @@ class JobComposedVariablesTestCase:
             "interface_description", f"Uplink GigabitEthernet11 on {device['name']} ({location['name']})"
         )
 
+    @pytest.mark.behavioral
+    @pytest.mark.usefixtures("require_celery_worker")
+    def test_untouched_suggestion_is_composed_again_when_submitted(
+        self, dynamic_form_page, created_device, wait_for_job_result
+    ):
+        """A suggestion that the user left alone is not their value, however out of date it is when they submit."""
+        device = created_device["device"]
+        location = created_device["location"]
+        page = dynamic_form_page
+        page.pick_related("device", device)
+        page.fill_input("interface_name", "GigabitEthernet1")
+        suggestion = f"Uplink GigabitEthernet1 on {device['name']} ({location['name']})"
+        page.expect_input_value("interface_description", suggestion)
+
+        # The user finishes the name and submits before the form has caught up
+        page.stop_following()
+        page.fill_input("interface_name", "GigabitEthernet10")
+        page.expect_input_value("interface_description", suggestion)
+
+        job_result = wait_for_job_result(page.run_now())
+        assert job_result["status"]["value"] == "SUCCESS"
+        assert job_result["task_kwargs"]["interface_description"] == (
+            f"Uplink GigabitEthernet10 on {device['name']} ({location['name']})"
+        )
+
 
 class JobConditionalVariablesTestCase:
     """A Job variable with `show_if`, shown only while its condition holds."""
@@ -67,6 +92,24 @@ class JobConditionalVariablesTestCase:
         page.select_option("int_count", "48")
         page.expect_input_value("total_count", "50")
         page.expect_field_hidden("gbic")
+
+    @pytest.mark.behavioral
+    def test_variable_composed_from_a_conditional_variable_follows_it(self, dynamic_form_page):
+        """`summary` shows the GBIC type that the form holds: its default while hidden, and its value once shown."""
+        page = dynamic_form_page
+        page.expect_field_hidden("gbic")
+        page.expect_input_value("summary", "28 ports, 1G GBIC")
+
+        # Revealed, it submits a value again, which is what the summary is then composed from
+        page.select_option("uplink_count", "2")
+        page.expect_field_shown("gbic")
+        page.expect_input_value("summary", "26 ports, 1G GBIC")
+        page.select_option("gbic", "10G")
+        page.expect_input_value("summary", "26 ports, 10G GBIC")
+
+        page.select_option("uplink_count", "4")
+        page.expect_field_hidden("gbic")
+        page.expect_input_value("summary", "28 ports, 1G GBIC")
 
     @pytest.mark.behavioral
     @pytest.mark.usefixtures("require_celery_worker")
