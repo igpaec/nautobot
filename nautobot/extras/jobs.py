@@ -27,6 +27,7 @@ from django.core.validators import RegexValidator
 from django.db.models import Model
 from django.db.models.query import QuerySet
 from django.forms import ValidationError
+from django.urls import NoReverseMatch, reverse
 from django.utils.functional import classproperty
 import netaddr
 from prometheus_client import Counter
@@ -501,10 +502,22 @@ class BaseJob:
         In most cases you should use `.as_form()` instead of calling this method directly.
         """
         fields = {name: var.as_field() for name, var in cls._get_vars().items()}
+        compose_url = None
         for field in fields.values():
             if isinstance(field, DynamicModelChoiceMixin):
                 field.embedded_search = not as_job_modal
                 field.embedded_create = False
+            if getattr(field, "compose_template", None):
+                # Where the browser asks for the composed value as the user fills in the form. It rides on the
+                # widget so that the full-page form, the HTMX modal and any custom template all carry it.
+                if compose_url is None:
+                    try:
+                        compose_url = reverse("extras:job_compose_by_class_path", kwargs={"class_path": cls.class_path})
+                    except NoReverseMatch:
+                        # No live preview, then; the value is still composed when the form is submitted.
+                        compose_url = ""
+                if compose_url:
+                    field.widget.attrs["data-nb-compose-url"] = compose_url
         return type("JobForm", (JobForm,), fields)
 
     @classmethod
@@ -962,6 +975,11 @@ class ScriptVariable:
 
     form_field = forms.CharField
 
+    # A Jinja2 template that this variable's value is composed from, and whether the user may overwrite the
+    # result. Offered by the variables that hold text (`StringVar`, `TextVar`); see `_set_compose()`.
+    compose = None
+    compose_editable = False
+
     def __init__(self, label="", description="", default=None, required=True, widget=None):
         # Initialize field attributes
         if not hasattr(self, "field_attrs"):
@@ -977,16 +995,41 @@ class ScriptVariable:
             self.field_attrs["widget"] = widget
         self.field_attrs["required"] = required
 
+    def _set_compose(self, compose, compose_editable):
+        """Record the template this variable is composed from, for the variables that offer `compose`."""
+        if compose is not None and not isinstance(compose, str):
+            raise TypeError(f"compose must be a string holding a Jinja2 template, not {type(compose).__name__}")
+        if compose_editable and not compose:
+            raise TypeError("compose_editable has no meaning without compose")
+        self.compose = compose or None
+        self.compose_editable = bool(compose_editable)
+
     def as_field(self):
         """
         Render the variable as a Django form field.
         """
-        form_field = self.form_field(**self.field_attrs)
+        field_attrs = self.field_attrs
+        if self.compose:
+            # The value is worked out by the form (`JobForm.clean()`) rather than supplied, so the field itself
+            # must accept nothing at all; `compose_required` is what `required` then means for the result.
+            field_attrs = {**field_attrs, "required": False}
+        form_field = self.form_field(**field_attrs)
         if not isinstance(form_field.widget, forms.CheckboxInput):
             if form_field.widget.attrs and "class" in form_field.widget.attrs.keys():
                 form_field.widget.attrs["class"] += " form-control"
             else:
                 form_field.widget.attrs["class"] = "form-control"
+
+        if self.compose:
+            form_field.compose_template = self.compose
+            form_field.compose_editable = self.compose_editable
+            form_field.compose_required = self.field_attrs["required"]
+            # What the UI bundle's `job-compose.js` looks for.
+            form_field.widget.attrs["data-nb-compose"] = "true"
+            if self.compose_editable:
+                form_field.widget.attrs["data-nb-compose-editable"] = "true"
+            else:
+                form_field.widget.attrs["readonly"] = True
 
         return form_field
 
@@ -994,10 +1037,20 @@ class ScriptVariable:
 class StringVar(ScriptVariable):
     """
     Character string representation. Can enforce minimum/maximum length and/or regex validation.
+
+    Args:
+        compose (str): A Jinja2 template to compose this variable's value from, which may refer to any of the
+            Job's variables by name, e.g. `"{{ device }}-{{ interface_name }}"`. The form shows the result as
+            the user fills in those variables, and `run()` receives it.
+        compose_editable (bool): Whether the user may overwrite the composed value. If not (the default), the
+            field is read-only and anything submitted for it is ignored.
     """
 
-    def __init__(self, min_length=None, max_length=None, regex=None, *args, **kwargs):
+    def __init__(
+        self, min_length=None, max_length=None, regex=None, *args, compose=None, compose_editable=False, **kwargs
+    ):
         super().__init__(*args, **kwargs)
+        self._set_compose(compose, compose_editable)
 
         # Optional minimum/maximum lengths
         if min_length:
@@ -1019,12 +1072,15 @@ class StringVar(ScriptVariable):
 class TextVar(ScriptVariable):
     """
     Free-form text data. Renders as a `<textarea>`.
+
+    Accepts `compose` and `compose_editable`, as `StringVar` does.
     """
 
     form_field = forms.CharField
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, compose=None, compose_editable=False, **kwargs):
         super().__init__(*args, **kwargs)
+        self._set_compose(compose, compose_editable)
 
         self.field_attrs["widget"] = forms.Textarea
 

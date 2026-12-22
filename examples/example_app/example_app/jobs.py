@@ -494,6 +494,32 @@ class ExampleSingletonJob(Job):
         time.sleep(60)
 
 
+class ExampleDynamicFormJob(Job):
+    """An example Job whose form composes some variables from others as you type."""
+
+    device = ObjectVar(model=Device, description="The device the interface belongs to")
+    interface_name = StringVar(description="For example GigabitEthernet10")
+    full_name = StringVar(
+        description="Composed from the device and the interface name; read-only",
+        compose="{{ device }}-{{ interface_name }}",
+    )
+    interface_description = StringVar(
+        description="Composed as a suggestion; you can overwrite it",
+        compose="Uplink {{ interface_name }} on {{ device }} ({{ device.location.name }})",
+        compose_editable=True,
+    )
+
+    class Meta:
+        name = "Example Job with a dynamic form"
+        description = "Demonstrates inline composition of Job variables."
+        has_sensitive_variables = False
+
+    def run(self, device, interface_name, full_name, interface_description):  # pylint:disable=arguments-differ
+        """Run the job."""
+        self.logger.info("Full name is %s", full_name)
+        self.logger.info("Description is %s", interface_description)
+
+
 jobs = (
     ExampleEverythingJob,
     ExampleDryRunJob,
@@ -506,5 +532,6 @@ jobs = (
     ExampleComplexJobButtonReceiver,
     ExampleSingletonJob,
     ExampleFailingJob,
+    ExampleDynamicFormJob,
 )
 register_jobs(*jobs)

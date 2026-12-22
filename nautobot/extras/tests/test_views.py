@@ -7057,6 +7057,77 @@ class JobTestCase(
         for run_url in self.extra_run_urls:
             self.assertHttpStatus(self.client.get(run_url), 404, msg=run_url)
 
+    def _compose_url_and_role(self):
+        job_model = Job.objects.get(job_class_name="TestComposeVars")
+        url = reverse("extras:job_compose_by_class_path", kwargs={"class_path": job_model.class_path})
+        return url, Role.objects.create(name="Compose Role")
+
+    @override_settings(EXEMPT_VIEW_PERMISSIONS=[])
+    def test_compose_without_permission(self):
+        url, role = self._compose_url_and_role()
+        response = self.client.post(url, {"role": role.pk, "interface_name": "Gi1"})
+        self.assertHttpStatus(response, 403)
+
+    @override_settings(EXEMPT_VIEW_PERMISSIONS=[])
+    def test_compose(self):
+        """The live preview of composed Job variables, of a form that may be only partly filled in."""
+        url, role = self._compose_url_and_role()
+        self.add_permissions("extras.run_job", "extras.view_role")
+
+        response = self.client.post(url, {"role": role.pk, "interface_name": "Gi1", "full_name": "stale"})
+        self.assertHttpStatus(response, 200)
+        self.assertEqual(
+            response.json(),
+            {
+                "values": {
+                    "full_name": "Compose Role-Gi1",
+                    "label": "COMPOSE ROLE-GI1",
+                    "role_name": "Compose Role",
+                    "notes": "Gi1 (Compose Role)",
+                },
+                "errors": {},
+            },
+        )
+
+        # Nothing filled in yet
+        response = self.client.post(url, {})
+        self.assertHttpStatus(response, 200)
+        self.assertEqual(
+            response.json(),
+            {"values": {"full_name": "-", "label": "-", "role_name": "", "notes": " ()"}, "errors": {}},
+        )
+
+        # Only a POST is answered
+        self.assertHttpStatus(self.client.get(url), 405)
+
+    @override_settings(EXEMPT_VIEW_PERMISSIONS=[])
+    def test_compose_does_not_reveal_unviewable_object(self):
+        """An object that the user may not view composes as though it had not been chosen."""
+        url, role = self._compose_url_and_role()
+        self.add_permissions("extras.run_job")
+
+        response = self.client.post(url, {"role": role.pk, "interface_name": "Gi1"})
+        self.assertHttpStatus(response, 200)
+        self.assertEqual(response.json()["values"]["full_name"], "-Gi1")
+        self.assertNotIn("Compose Role", response.content.decode(response.charset))
+
+    @override_settings(EXEMPT_VIEW_PERMISSIONS=[])
+    def test_compose_template_error(self):
+        job_model = Job.objects.get(job_class_name="TestComposeBadTemplate")
+        url = reverse("extras:job_compose_by_class_path", kwargs={"class_path": job_model.class_path})
+        self.add_permissions("extras.run_job")
+
+        response = self.client.post(url, {"interface_name": "Gi1"})
+        self.assertHttpStatus(response, 200)
+        self.assertEqual(response.json()["values"], {})
+        self.assertIn("Unable to compose this value", response.json()["errors"]["full_name"])
+
+    @override_settings(EXEMPT_VIEW_PERMISSIONS=[])
+    def test_compose_unknown_job(self):
+        self.add_permissions("extras.run_job")
+        url = reverse("extras:job_compose_by_class_path", kwargs={"class_path": "no_such_module.NoSuchJob"})
+        self.assertHttpStatus(self.client.post(url, {}), 404)
+
     @override_settings(EXEMPT_VIEW_PERMISSIONS=[])
     def test_run_without_permission(self):
         for run_url in self.run_urls:

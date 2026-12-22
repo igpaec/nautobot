@@ -53,6 +53,7 @@ import { getFavoriteLink, getFavoriteName, initializeFavorites } from './favorit
 import { getFieldAutoId, initializeFormEvents, initializeRequiredMessages, observeFormStickyFooters } from './form.js';
 import { loadState, pushState, replaceState, saveState } from './history.js';
 import { initializeHtmxButtonSpinner } from './htmx-button-spinner.js';
+import { initializeJobCompose } from './job-compose.js';
 import { initializeToasts, refreshMessages, watchMessages } from './messages.js';
 import { initializeModal } from './modal.js';
 import { initializeOverviews } from './overview.js';
@@ -119,6 +120,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // HTMX button spinner
   initializeHtmxButtonSpinner();
+
+  // Job compose (live preview of composed Job variables)
+  initializeJobCompose();
 
   // Messages
   initializeToasts();

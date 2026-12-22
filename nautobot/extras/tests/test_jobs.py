@@ -53,6 +53,8 @@ from nautobot.extras.jobs import (
     get_jobs,
     run_console_log_job_and_return_job_result,
     run_job,
+    StringVar,
+    TextVar,
 )
 from nautobot.extras.jobs_cancel import (
     CancelFactory,
@@ -1697,6 +1699,150 @@ class JobObjectVarPermissionTest(TestCase):
         self.add_permissions("tenancy.view_tenant")
         user = User.objects.get(pk=self.user.pk)  # Discard the permission cache
         self.assertEqual(job_class.deserialize_data(lookup, user=user)["location"], location)
+
+
+class JobComposedVariablesTest(TestCase):
+    """Variables composed from the Job's other variables: `StringVar(compose=...)`."""
+
+    def setUp(self):
+        super().setUp()
+        self.job_class, self.job_model = get_job_class_and_model("compose_vars", "TestComposeVars")
+        self.role = models.Role.objects.create(name="Core")
+
+    def test_form_fields(self):
+        """A composed field says so to the UI, and is read-only unless the Job says otherwise."""
+        form = self.job_class.as_form()
+        compose_url = f"/extras/jobs/{self.job_class.class_path}/compose/"
+
+        read_only = form.fields["full_name"]
+        self.assertFalse(read_only.required)
+        self.assertEqual(read_only.widget.attrs["data-nb-compose"], "true")
+        self.assertEqual(read_only.widget.attrs["data-nb-compose-url"], compose_url)
+        self.assertIs(read_only.widget.attrs["readonly"], True)
+        self.assertNotIn("data-nb-compose-editable", read_only.widget.attrs)
+
+        editable = form.fields["label"]
+        self.assertFalse(editable.required)
+        self.assertEqual(editable.widget.attrs["data-nb-compose"], "true")
+        self.assertEqual(editable.widget.attrs["data-nb-compose-editable"], "true")
+        self.assertEqual(editable.widget.attrs["data-nb-compose-url"], compose_url)
+        self.assertNotIn("readonly", editable.widget.attrs)
+
+        self.assertEqual(form.fields["notes"].widget.attrs["data-nb-compose"], "true")
+        for name in ("role", "interface_name"):
+            with self.subTest(name=name):
+                self.assertNotIn("data-nb-compose", form.fields[name].widget.attrs)
+                self.assertNotIn("data-nb-compose-url", form.fields[name].widget.attrs)
+
+    def test_composed_when_omitted(self):
+        """As a REST API or scheduled submission, which need not supply what is composed."""
+        data = self.job_class.validate_data({"role": self.role.pk, "interface_name": "Gi1"})
+        self.assertEqual(data["full_name"], "Core-Gi1")
+        # Composed from `full_name`, which is itself composed
+        self.assertEqual(data["label"], "CORE-GI1")
+        self.assertEqual(data["role_name"], "Core")
+        self.assertEqual(data["notes"], "Gi1 (Core)")
+
+    def test_read_only_ignores_submitted_value(self):
+        data = self.job_class.validate_data(
+            {"role": self.role.pk, "interface_name": "Gi1", "full_name": "something-else", "notes": "my notes"}
+        )
+        self.assertEqual(data["full_name"], "Core-Gi1")
+        self.assertEqual(data["notes"], "Gi1 (Core)")
+
+    def test_editable_keeps_submitted_value(self):
+        data = self.job_class.validate_data({"role": self.role.pk, "interface_name": "Gi1", "label": "my label"})
+        self.assertEqual(data["label"], "my label")
+        # But not what it is composed from
+        self.assertEqual(data["full_name"], "Core-Gi1")
+
+    def test_editable_composed_when_empty(self):
+        data = self.job_class.validate_data({"role": self.role.pk, "interface_name": "Gi1", "label": ""})
+        self.assertEqual(data["label"], "CORE-GI1")
+
+    def test_validation_applies_to_composed_value(self):
+        # `full_name` may not contain whitespace
+        with self.assertRaises(ValidationError) as context:
+            self.job_class.validate_data({"role": self.role.pk, "interface_name": "Gi 1"})
+        self.assertEqual(list(context.exception.message_dict), ["full_name"])
+
+        # `label` may not be longer than 20 characters
+        with self.assertRaises(ValidationError) as context:
+            self.job_class.validate_data({"role": self.role.pk, "interface_name": "GigabitEthernet1/0/10"})
+        self.assertEqual(list(context.exception.message_dict), ["label"])
+
+    def test_editable_submitted_value_is_validated(self):
+        with self.assertRaises(ValidationError) as context:
+            self.job_class.validate_data({"role": self.role.pk, "interface_name": "Gi1", "label": "x" * 21})
+        self.assertEqual(list(context.exception.message_dict), ["label"])
+
+    def test_required_applies_to_composed_value(self):
+        """A variable with no value composes as nothing, which a required composed variable does not accept."""
+        with self.assertRaises(ValidationError) as context:
+            self.job_class.validate_data({"interface_name": "Gi1"})
+        self.assertEqual(context.exception.message_dict, {"role_name": ["This field is required."]})
+
+    def test_not_composed_when_another_variable_is_invalid(self):
+        with self.assertRaises(ValidationError) as context:
+            self.job_class.validate_data({"role": self.role.pk})
+        self.assertEqual(list(context.exception.message_dict), ["interface_name"])
+
+    def test_compose_values_of_incomplete_form(self):
+        """What the live preview shows of a form that is still being filled in."""
+        form = self.job_class.as_form({"interface_name": "Gi1"})
+        self.assertFalse(form.is_valid())
+        values, errors = form.compose_values()
+        self.assertEqual(values, {"full_name": "-Gi1", "label": "-GI1", "role_name": "", "notes": "Gi1 ()"})
+        self.assertEqual(errors, {})
+
+        # Nothing filled in at all
+        form = self.job_class.as_form({})
+        self.assertFalse(form.is_valid())
+        values, errors = form.compose_values()
+        self.assertEqual(values, {"full_name": "-", "label": "-", "role_name": "", "notes": " ()"})
+        self.assertEqual(errors, {})
+
+    def test_compose_values_sees_editable_submitted_value(self):
+        """An overwritten value is what a later composition would be given, were one composed from it."""
+        form = self.job_class.as_form({"role": self.role.pk, "interface_name": "Gi1", "label": "my label"})
+        self.assertTrue(form.is_valid())
+        values, _ = form.compose_values()
+        # The composition itself is still reported, for the UI to go back to if the field is cleared
+        self.assertEqual(values["label"], "CORE-GI1")
+        self.assertEqual(form.cleaned_data["label"], "my label")
+
+    def test_template_error(self):
+        job_class, _ = get_job_class_and_model("compose_vars", "TestComposeBadTemplate")
+        with self.assertRaises(ValidationError) as context:
+            job_class.validate_data({"interface_name": "Gi1"})
+        self.assertEqual(list(context.exception.message_dict), ["full_name"])
+        self.assertIn("Unable to compose this value", context.exception.message_dict["full_name"][0])
+
+        form = job_class.as_form({"interface_name": "Gi1"})
+        form.is_valid()
+        values, errors = form.compose_values()
+        self.assertEqual(values, {})
+        self.assertIn("Unable to compose this value", errors["full_name"])
+
+    def test_serialized_for_execution(self):
+        """The composed values are what the Job is run with."""
+        data = self.job_class.validate_data({"role": self.role.pk, "interface_name": "Gi1"})
+        job_kwargs = self.job_class.serialize_data(self.job_class.prepare_job_kwargs(data))
+        self.assertEqual(job_kwargs["full_name"], "Core-Gi1")
+        self.assertEqual(job_kwargs["label"], "CORE-GI1")
+
+    def test_variable_arguments(self):
+        with self.assertRaises(TypeError):
+            StringVar(compose=["{{ interface_name }}"])
+        with self.assertRaises(TypeError):
+            StringVar(compose_editable=True)
+        with self.assertRaises(TypeError):
+            TextVar(compose_editable=True)
+        # Not composed, so an ordinary field
+        field = StringVar().as_field()
+        self.assertTrue(field.required)
+        self.assertFalse(hasattr(field, "compose_template"))
+        self.assertNotIn("data-nb-compose", field.widget.attrs)
 
 
 class JobButtonReceiverTransactionTest(TransactionTestCase):

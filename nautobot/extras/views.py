@@ -14,7 +14,14 @@ from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.forms import CheckboxInput
 from django.forms.utils import pretty_name
-from django.http import Http404, HttpResponse, HttpResponseBadRequest, HttpResponseForbidden
+from django.http import (
+    Http404,
+    HttpResponse,
+    HttpResponseBadRequest,
+    HttpResponseForbidden,
+    HttpResponseNotAllowed,
+    JsonResponse,
+)
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.defaultfilters import urlencode
 from django.template.loader import get_template, render_to_string, TemplateDoesNotExist
@@ -3493,6 +3500,38 @@ class JobUIViewSet(NautobotUIViewSet):
         if request.method == "POST":
             return self._job_run_post(request, class_path=class_path)
         return self._job_run_get(request, class_path=class_path)
+
+    @action(
+        detail=False,
+        # Only a POST is answered. GET is routed here as well so that it can be refused as such: a method that the
+        # route does not name falls through to a view with nothing to render, which is an error rather than a 405.
+        methods=["get", "post"],
+        url_path=r"(?P<class_path>[^/]*\.[^/]+|[^/]+/[^/]+/[^/]+)/compose",
+        url_name="compose_by_class_path",
+        custom_view_base_action="run",
+    )
+    def compose_by_class_path(self, request, class_path=None):
+        """
+        Compose a Job's composed variables (`StringVar(compose=...)`) from a form that is still being filled in.
+
+        Takes the Job form's fields as they stand and answers with what each composed variable comes to, for
+        the UI bundle's `job-compose.js` to show as the user types. Nothing is run or saved, and the form need
+        not be valid: a variable that is not, or has no value yet, simply composes as nothing.
+        """
+        if request.method != "POST":
+            return HttpResponseNotAllowed(["POST"])
+        job_model = self._get_job_model_or_404(class_path=class_path)
+        # Asked for on every pause in typing, so only reload the Job's code if this process has yet to load it.
+        job_class = get_job(job_model.class_path) or get_job(job_model.class_path, reload=True)
+        if job_class is None:
+            raise Http404
+        # Files play no part in a composition, and are not sent.
+        job_form = job_class.as_form(request.POST)
+        # Object variables only accept objects that the user may view
+        restrict_form_fields(job_form, request.user)
+        job_form.is_valid()
+        values, errors = job_form.compose_values()
+        return JsonResponse({"values": values, "errors": errors})
 
 
 class JobQueueUIViewSet(NautobotUIViewSet):

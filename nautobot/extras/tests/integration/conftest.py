@@ -290,3 +290,20 @@ def created_schema_validation_tree(create_object, update_object, status_for, cre
         local_config_context_schema=schema["id"],
     )
     return {"schema": schema, "config_context": config_context, "device": device, "virtual_machine": virtual_machine}
+
+
+@pytest.fixture
+def example_dynamic_form_job(api):
+    """The example app's `ExampleDynamicFormJob`, whose form composes some variables from others.
+
+    Skips the test if the instance under test does not have the example app installed.
+    """
+    response = api.get(
+        "/api/extras/jobs/", params={"module_name": "example_app.jobs", "job_class_name": "ExampleDynamicFormJob"}
+    )
+    if not response.ok:
+        pytest.fail(f"GET /api/extras/jobs/ returned {response.status}: {response.text()}")
+    results = response.json()["results"]
+    if not results:
+        pytest.skip("The example app's ExampleDynamicFormJob is not installed in the instance under test.")
+    return results[0]

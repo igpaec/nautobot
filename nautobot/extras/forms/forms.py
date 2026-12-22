@@ -15,6 +15,7 @@ from django.forms import inlineformset_factory, ModelMultipleChoiceField, Multip
 from django.urls.base import reverse, reverse_lazy
 from django.utils.html import format_html
 from django.utils.timezone import get_current_timezone_name
+import jinja2
 
 from nautobot.core.constants import CHARFIELD_MAX_LENGTH
 from nautobot.core.forms import (
@@ -45,6 +46,7 @@ from nautobot.core.forms.constants import BOOLEAN_WITH_BLANK_CHOICES
 from nautobot.core.forms.fields import MultiValueCharField
 from nautobot.core.forms.forms import ConfirmationForm, EmbeddedActionsFormMixin
 from nautobot.core.forms.widgets import ClearableFileInput
+from nautobot.core.utils.data import render_jinja2
 from nautobot.dcim.models import Device, DeviceFamily, DeviceRedundancyGroup, DeviceType, Location, Platform
 from nautobot.extras.choices import (
     ApprovalWorkflowStateChoices,
@@ -1473,6 +1475,80 @@ class JobForm(BootstrapMixin, EmbeddedActionsFormMixin, forms.Form):
             configure_for_form = getattr(field, "configure_for_form", None)
             if configure_for_form is not None:
                 configure_for_form(self, name)
+
+    def compose_values(self):
+        """
+        Render every composed variable (`StringVar(compose=...)`) from the values the form holds.
+
+        Each template sees the Job's variables by name. A variable with no value yet -- not filled in, or not
+        valid -- renders as nothing, attributes included, so that a form which is only half filled in still
+        composes: this is what the live preview shows as the user types, as well as what a submission is
+        given. A composed variable sees those ahead of it in the form as already composed.
+
+        The form must have been cleaned (`is_valid()`) first.
+
+        Returns:
+            (tuple): `(values, errors)`, each a dict keyed by field name; a field is in one or the other.
+        """
+        cleaned_data = getattr(self, "cleaned_data", {})
+        context = {}
+        for name, field in self.fields.items():
+            value = cleaned_data.get(name)
+            if getattr(field, "compose_template", None) and not (field.compose_editable and value):
+                # Whatever was submitted for it is not its value; that is composed below, when its turn comes.
+                value = None
+            context[name] = jinja2.ChainableUndefined(name=name) if value is None else value
+
+        values = {}
+        errors = {}
+        for name, field in self.fields.items():
+            template_code = getattr(field, "compose_template", None)
+            if not template_code:
+                continue
+            try:
+                values[name] = render_jinja2(template_code, context)
+            except jinja2.TemplateError as exc:
+                # A syntax error, a sandbox violation and the like: the Job author's template is at fault.
+                errors[name] = f"Unable to compose this value: {exc.message or 'the template is not valid'}"
+                continue
+            except Exception:
+                # Anything else was raised by a filter or other code that the template called into.
+                logger.debug("Failed to compose Job variable %s", name, exc_info=True)
+                errors[name] = "Unable to compose this value."
+                continue
+            if isinstance(context[name], jinja2.Undefined):
+                context[name] = values[name]
+        return values, errors
+
+    def clean(self):
+        """Give every composed variable its value, in place of whatever was (or was not) submitted for it."""
+        cleaned_data = super().clean()
+        composed_fields = {
+            name: field for name, field in self.fields.items() if getattr(field, "compose_template", None)
+        }
+        # Nothing to compose from if some other variable is not valid, and the form is rejected as it is.
+        if not composed_fields or self.errors:
+            return cleaned_data
+
+        values, errors = self.compose_values()
+        for name, field in composed_fields.items():
+            if field.compose_editable and cleaned_data.get(name):
+                # The user's own value, which has been validated as any other variable's is.
+                continue
+            if name in errors:
+                self.add_error(name, errors[name])
+                continue
+            try:
+                # The field's own validation applies to what was composed just as it would to what was typed.
+                value = field.clean(values[name])
+            except ValidationError as exc:
+                self.add_error(name, exc)
+                continue
+            if field.compose_required and not value:
+                self.add_error(name, ValidationError(field.error_messages["required"], code="required"))
+                continue
+            cleaned_data[name] = value
+        return cleaned_data
 
 
 class JobEditForm(NautobotModelForm):

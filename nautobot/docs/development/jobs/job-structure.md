@@ -373,12 +373,14 @@ Stores a string of characters (i.e. text). Options include:
 - `min_length` - Minimum number of characters
 - `max_length` - Maximum number of characters
 - `regex` - A regular expression against which the provided value must match
+- `compose` - A Jinja2 template to compose the value from the Job's other variables; see [Composed Variables](#composed-variables)
+- `compose_editable` - Whether the user may overwrite the composed value (`False` by default)
 
 Note that `min_length` and `max_length` can be set to the same number to effect a fixed-length field.
 
 ### `TextVar`
 
-Arbitrary text of any length. Renders as a multi-line text input field.
+Arbitrary text of any length. Renders as a multi-line text input field. Accepts `compose` and `compose_editable` as `StringVar` does; see [Composed Variables](#composed-variables).
 
 ### `JSONVar`
 
@@ -625,6 +627,44 @@ Two limits are worth knowing before relying on this:
 
 - **The form has no request, and so no user.** `BaseJob.as_form()` is given only data, files and initial. Anything that depends on who is asking - object permissions, a user's saved preferences - cannot be resolved here, and belongs in a view instead.
 - **Rebuilding the field after the form is on screen is your own job.** `configure_for_form()` runs when the form is built, so changing the sibling variable in the browser does not by itself rebuild anything. Nautobot's own export field picker handles this by fetching the field again from a small view and swapping it into place; see `ExportFieldsChoiceField` and `ExportFieldsPickerView`.
+
+### Composed Variables
+
++++ 3.4.0
+
+A `StringVar` or `TextVar` can be composed from the Job's other variables. Give it a `compose` option holding a Jinja2 template, and the form shows what the template comes to as the user fills in the variables it refers to:
+
+```python
+class CreateInterface(Job):
+    device = ObjectVar(model=Device)
+    interface_name = StringVar()
+    full_name = StringVar(compose="{{ device }}-{{ interface_name }}")
+
+    def run(self, device, interface_name, full_name):
+        ...
+```
+
+With the device `nyc-rt01` selected, typing `GigabitEthernet10` as the interface name shows `nyc-rt01-GigabitEthernet10` as the full name, and that is the value `run()` receives.
+
+The template may refer to any variable defined on the Job, by its name. An `ObjectVar` is the object itself, so its attributes are available (`{{ device.location.name }}`), as are the usual [Jinja2 filters](../../user-guide/platform-functionality/template-filters.md) (`{{ interface_name | upper }}`). A variable that has no value yet, or whose value is not valid, composes as nothing rather than as an error, attributes included.
+
+By default a composed variable is read-only: its value is always composed, and anything submitted for it is ignored. Set `compose_editable=True` to offer the composition as a suggestion that the user may overwrite:
+
+```python
+    interface_description = StringVar(
+        compose="Uplink {{ interface_name }} on {{ device }}",
+        compose_editable=True,
+    )
+```
+
+An editable variable follows the composition until the user types a value of their own, which is then what the Job receives. Clearing the field goes back to the composition.
+
+A few things are worth knowing:
+
+- **The value is composed by Nautobot, not by the browser.** The form asks for it each time the user pauses, and it is composed again when the Job is submitted, so what the form shows is what `run()` is given. The same holds for the REST API and for scheduled Jobs, which need not supply a composed variable at all.
+- **The variable's own validation applies to the result.** `min_length`, `max_length`, `regex` and `required` are checked against the composed value just as they would be against a typed one.
+- **A composed variable may be composed from another**, provided that one comes before it in the form. A variable cannot be composed from itself.
+- **No custom template is needed.** This works in the Job's standard form and in the Job modal. It also works with a custom [`template_name`](#template_name), as long as that template renders the Job's form fields rather than writing its own inputs.
 
 ## Special Methods
 
