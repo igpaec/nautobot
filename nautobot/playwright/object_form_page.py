@@ -22,9 +22,8 @@ class ObjectFormPage(BasePage):
     _HEADING = "#page-title"
     # The add form has a Create button and the edit form has an Update button.
     _SUBMIT_BUTTON = "button[name='_create'], button[name='_update']"
-    # render_field.html wraps each field in a container that gets the has-error class when the field is invalid,
-    # and lists the field's errors in an element whose id contains the field name.
-    _FIELD_CONTAINER = "#id_{field_name}-container"
+    # The field's container (`BasePage._FIELD_CONTAINER`) gets the has-error class when the field is invalid, and
+    # the field's errors are listed in an element whose id contains the field name.
     _FIELD_ERRORS = "#id_{field_name}_error"
     # Every detail URL ends in the object's pk. The group is unnamed because `to_have_url()` passes
     # the pattern to the browser as a JavaScript RegExp, which does not accept `(?P<name>...)`.
@@ -44,13 +43,6 @@ class ObjectFormPage(BasePage):
     def expect_heading(self, text):
         """Assert (auto-retrying) that the page heading is *text*."""
         expect(self.page.locator(self._HEADING)).to_have_text(text)
-
-    def pick_related(self, field_name, record, search=None):
-        """Pick the API *record* in the Select2 field *field_name* by its `display` text.
-
-        Pass *search* when the API search does not match the `display` text.
-        """
-        self.select2_filter_pick(field_name, search=search or record["display"], pick_text=record["display"])
 
     def embedded_modal(self):
         """Return the `EmbeddedModal` that opens when the user clicks "Add a new" or "Search" next to a related field."""
@@ -76,10 +68,6 @@ class ObjectFormPage(BasePage):
     def expect_on_add_form(self):
         """Assert (auto-retrying) that the browser is still on the add form, so the submit did not redirect."""
         expect(self.page).to_have_url(re.compile(re.escape(self.ADD_PATH) + r"$"))
-
-    def expect_input_value(self, field_name, value):
-        """Assert (auto-retrying) that the text input or textarea named *field_name* has the value *value*."""
-        expect(self.page.locator(self._TEXT_FIELD.format(field_name=field_name))).to_have_value(value)
 
     def expect_field_error(self, field_name, text, exact=False):
         """Assert (auto-retrying) that field *field_name* is marked invalid and its error list shows *text*.

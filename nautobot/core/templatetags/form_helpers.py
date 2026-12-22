@@ -71,7 +71,9 @@ def render_field(context, field, bulk_nullable=False, container_class=None):
         "embedded_create_query_string": urlencode(embedded_create_query_params),
         "embedded_search_query_string": urlencode(embedded_search_query_params),
         "embedded_search_content_type": embedded_search_content_type,
-        "container_class": container_class,
+        # A form field may name the class(es) of its own row, for a form rendered as a whole (`render_form`) to
+        # style or hide one row; the template's caller has the last word.
+        "container_class": container_class or getattr(field_instance, "container_class", None),
     }
 
 

@@ -20,10 +20,6 @@ class JobRunPage(BasePage):
         """Move focus out of the field named *field_name*, as a user moving on to the next one does."""
         self.field(field_name).blur()
 
-    def expect_field_value(self, field_name, value):
-        """Assert (auto-retrying) that the field named *field_name* holds exactly *value*."""
-        expect(self.field(field_name)).to_have_value(value)
-
     def expect_field_read_only(self, field_name):
         """Assert that the field named *field_name* cannot be typed into."""
         expect(self.field(field_name)).not_to_be_editable()
@@ -32,18 +28,14 @@ class JobRunPage(BasePage):
         """Assert that the field named *field_name* can be typed into."""
         expect(self.field(field_name)).to_be_editable()
 
-    def row(self, field_name):
-        """Locator for the form row (label, input and help text) of the field named *field_name*."""
-        return self.page.locator(f"#id_{field_name}-container")
-
     def expect_field_shown(self, field_name):
         """Assert (auto-retrying) that the field named *field_name* is in view and can be filled in."""
-        expect(self.row(field_name)).to_be_visible()
+        expect(self.page.locator(self._FIELD_CONTAINER.format(field_name=field_name))).to_be_visible()
         expect(self.page.locator(f"[name='{field_name}']")).to_be_enabled()
 
     def expect_field_hidden(self, field_name):
         """Assert (auto-retrying) that the field named *field_name* is out of view, and so submits nothing."""
-        expect(self.row(field_name)).to_be_hidden()
+        expect(self.page.locator(self._FIELD_CONTAINER.format(field_name=field_name))).to_be_hidden()
         expect(self.page.locator(f"[name='{field_name}']")).to_be_disabled()
 
     def select_option(self, field_name, value):

@@ -15,9 +15,8 @@ import { createElement } from './utils.js';
 const URL_ATTRIBUTE = 'data-nb-job-form-url';
 
 /*
- * Attributes that `ScriptVariable.as_field()` gives a composed field's widget. A disabled field is left as it is:
- * `BaseJob.as_form(approval_view=True)` disables every field to show a submission for review, and what was submitted
- * is not to be composed again from a form that would itself submit nothing.
+ * Attributes that `ScriptVariable.as_field()` gives a composed field's widget. A disabled field is left as it is: one
+ * in a hidden row (see `showRow`), or one that the Job modal shows but does not let the user change.
  */
 const COMPOSED_SELECTOR = '[data-nb-compose]:not(:disabled)';
 const EDITABLE_ATTRIBUTE = 'data-nb-compose-editable';
@@ -26,31 +25,31 @@ const EDITABLE_ATTRIBUTE = 'data-nb-compose-editable';
 const LAST_ATTRIBUTE = 'data-nb-compose-last';
 const ERROR_ATTRIBUTE = 'data-nb-job-form-error';
 
-// The row of a conditional field, which `render_field.html` renders hidden and names after the field.
-const ROW_ATTRIBUTE = 'data-nb-show-if-row';
-const ROW_SELECTOR = `[${ROW_ATTRIBUTE}]`;
+/*
+ * The attribute that `ScriptVariable.as_field()` gives a conditional field's widget, and the row `render_field.html`
+ * renders the field in, which starts out hidden.
+ */
+const CONDITIONAL_SELECTOR = '[data-nb-show-if]';
+const ROW_SELECTOR = '[id$="-container"]';
 
 // Marks the controls of a hidden row that were disabled here, as opposed to those the server rendered disabled.
 const DISABLED_ATTRIBUTE = 'data-nb-job-form-disabled';
 const CONTROL_SELECTOR = 'button, input, select, textarea';
 
-// A form with something to ask the server about: a dynamic field that the user, or this module, has a say in.
-const LIVE_SELECTOR = `[${URL_ATTRIBUTE}]:not(:disabled), [${URL_ATTRIBUTE}][${DISABLED_ATTRIBUTE}]`;
-
 // How long the user must pause before the server is asked.
 const DEBOUNCE_MS = 250;
 
-// Per form, the timer counting down to the next request and the request in flight.
+// Per form: the timer counting down to the next request, the request in flight, and the last one answered.
 const timers = new WeakMap();
 const requests = new WeakMap();
+const answers = new WeakMap();
 
 /*
- * The form as it stands. Files play no part in this and are left out. A field that the Job modal shows but does not
- * let the user change is disabled, so it submits nothing and its value rides in `hx-vals` instead.
+ * The form as it stands, as a query string. Files play no part in this and are left out. A field that the Job modal
+ * shows but does not let the user change is disabled, so it submits nothing and its value rides in `hx-vals` instead.
  */
-const getFormData = (form) => {
-  const data = new FormData(form);
-  [...data.entries()].filter(([, value]) => value instanceof File).forEach(([name]) => data.delete(name));
+const serialize = (form) => {
+  const data = new URLSearchParams([...new FormData(form)].filter(([, value]) => typeof value === 'string'));
 
   try {
     Object.entries(JSON.parse(form.getAttribute('hx-vals') ?? '{}'))
@@ -60,7 +59,7 @@ const getFormData = (form) => {
     // Not JSON, which `hx-vals` need not be; there is nothing to add then.
   }
 
-  return data;
+  return data.toString();
 };
 
 const showError = (field, message) => {
@@ -118,11 +117,17 @@ const showRow = (row, isShown) => {
   }
 };
 
-const showAllRows = (form) => form.querySelectorAll(ROW_SELECTOR).forEach((row) => showRow(row, true));
+const showRows = (form, isShown) =>
+  form.querySelectorAll(CONDITIONAL_SELECTOR).forEach((field) => {
+    const row = field.closest(ROW_SELECTOR);
+    if (row) {
+      showRow(row, isShown(field.name));
+    }
+  });
 
 const showState = (form, { errors = {}, hidden = [], values = {} }) => {
   // Rows first: a composed field in a row that is now shown is one to bring up to date.
-  form.querySelectorAll(ROW_SELECTOR).forEach((row) => showRow(row, !hidden.includes(row.getAttribute(ROW_ATTRIBUTE))));
+  showRows(form, (name) => !hidden.includes(name));
 
   form.querySelectorAll(COMPOSED_SELECTOR).forEach((field) => {
     if (field.name in values) {
@@ -134,10 +139,20 @@ const showState = (form, { errors = {}, hidden = [], values = {} }) => {
 };
 
 const update = async (form) => {
-  const url = form.querySelector(LIVE_SELECTOR)?.getAttribute(URL_ATTRIBUTE);
+  const url = form.querySelector(`[${URL_ATTRIBUTE}]`)?.getAttribute(URL_ATTRIBUTE);
   if (!url) {
-    // Nothing to ask, as of a form shown for review, so nothing is hidden either.
-    showAllRows(form);
+    return;
+  }
+
+  /*
+   * Typing in a field and then leaving it are two edits of the same form, so the answer to the first is shown again
+   * rather than asked for again. Showing it again matters: it is what brings an editable field up to date when the
+   * user leaves it (see `showValue`).
+   */
+  const body = serialize(form);
+  const answer = answers.get(form);
+  if (answer?.body === body) {
+    showState(form, answer.state);
     return;
   }
 
@@ -148,8 +163,8 @@ const update = async (form) => {
 
   try {
     const response = await fetch(url, {
-      body: getFormData(form),
-      credentials: 'same-origin',
+      body,
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       method: 'POST',
       signal: controller.signal,
     });
@@ -159,6 +174,7 @@ const update = async (form) => {
 
     const state = await response.json();
     if (!controller.signal.aborted) {
+      answers.set(form, { body, state });
       showState(form, state);
     }
   } catch (error) {
@@ -167,7 +183,7 @@ const update = async (form) => {
        * The composed fields keep what they show, and every conditional field is shown rather than risk hiding one
        * that is wanted. The server resolves the form again, in full, when it is submitted.
        */
-      showAllRows(form);
+      showRows(form, () => true);
       // eslint-disable-next-line no-console
       console.error('Unable to update the Job form:', error);
     }
@@ -183,15 +199,13 @@ const schedule = (form, delay) => {
 };
 
 const scheduleAllIn = (root) => {
-  const forms = [...root.querySelectorAll(`[${URL_ATTRIBUTE}], ${ROW_SELECTOR}`)]
-    .map((element) => element.closest('form'))
-    .filter(Boolean);
+  const forms = [...root.querySelectorAll(`[${URL_ATTRIBUTE}]`)].map((field) => field.form).filter(Boolean);
   new Set(forms).forEach((form) => schedule(form, 0));
 };
 
 const onEdit = (event) => {
   const form = event.currentTarget;
-  if (form.querySelector(LIVE_SELECTOR)) {
+  if (form.querySelector(`[${URL_ATTRIBUTE}]`)) {
     schedule(form, DEBOUNCE_MS);
   }
 };
@@ -216,7 +230,9 @@ export const initializeJobForm = () => {
   $(document).on('input change', 'form', onEdit);
   document.addEventListener('focusout', onFocusOut);
 
-  // Resolve what the form already holds: defaults, values from the URL, or a submission that was rejected.
-  scheduleAllIn(document);
-  htmx.onLoad((content) => scheduleAllIn(content));
+  /*
+   * Resolve what a form already holds: defaults, values from the URL, or a submission that was rejected. htmx raises
+   * this for the page itself as well as for what it brings in later.
+   */
+  htmx.onLoad(scheduleAllIn);
 };

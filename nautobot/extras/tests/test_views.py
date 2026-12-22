@@ -7180,9 +7180,7 @@ class JobTestCase(
         content = response.content.decode(response.charset)
         for name in ("gbic", "serial", "notes"):
             with self.subTest(name=name):
-                row = re.search(
-                    rf'<div id="id_{name}-container" class="([^"]*)" data-nb-show-if-row="{name}">', content
-                )
+                row = re.search(rf'<div id="id_{name}-container" class="([^"]*)">', content)
                 self.assertIsNotNone(row)
                 self.assertIn("d-none", row.group(1).split())
         for name in ("int_count", "total_count", "advanced"):

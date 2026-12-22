@@ -12,6 +12,7 @@ Fixtures here decide which objects an Extras test starts from.
 
 import pytest
 
+from nautobot.extras.tests.integration.pages.job_run_page import JobRunPage
 from nautobot.playwright.helpers import unique_name
 
 # Every computed field below renders this template. `expected_value` is the output for the device.
@@ -293,7 +294,7 @@ def created_schema_validation_tree(create_object, update_object, status_for, cre
 
 
 @pytest.fixture
-def example_dynamic_form_job(api):
+def example_dynamic_form_job(api, update_object):
     """The example app's `ExampleDynamicFormJob`, whose form follows what is filled in, enabled for this test.
 
     Skips the test if the instance under test does not have the example app installed.
@@ -308,9 +309,15 @@ def example_dynamic_form_job(api):
         pytest.skip("The example app's ExampleDynamicFormJob is not installed in the instance under test.")
     job = results[0]
     if not job["enabled"]:
-        response = api.patch(f"/api/extras/jobs/{job['id']}/", data={"enabled": True})
-        if not response.ok:
-            pytest.fail(f"PATCH /api/extras/jobs/{job['id']}/ returned {response.status}: {response.text()}")
+        update_object("extras/jobs/", job["id"], enabled=True)
     yield job
     if not job["enabled"]:
-        api.patch(f"/api/extras/jobs/{job['id']}/", data={"enabled": False})
+        update_object("extras/jobs/", job["id"], enabled=False)
+
+
+@pytest.fixture
+def dynamic_form_page(auth_page, base_url, example_dynamic_form_job):
+    """The run form of the example app's `ExampleDynamicFormJob`, opened."""
+    page = JobRunPage(auth_page, base_url)
+    page.navigate(f"{example_dynamic_form_job['module_name']}.{example_dynamic_form_job['job_class_name']}")
+    return page

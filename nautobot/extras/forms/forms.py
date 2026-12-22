@@ -46,7 +46,7 @@ from nautobot.core.forms.constants import BOOLEAN_WITH_BLANK_CHOICES
 from nautobot.core.forms.fields import MultiValueCharField
 from nautobot.core.forms.forms import ConfirmationForm, EmbeddedActionsFormMixin
 from nautobot.core.forms.widgets import ClearableFileInput
-from nautobot.core.utils.data import evaluate_jinja2_expression, render_jinja2
+from nautobot.core.utils.data import render_jinja2
 from nautobot.dcim.models import Device, DeviceFamily, DeviceRedundancyGroup, DeviceType, Location, Platform
 from nautobot.extras.choices import (
     ApprovalWorkflowStateChoices,
@@ -65,6 +65,7 @@ from nautobot.extras.choices import (
     ScheduledJobStateChoices,
     WebhookHttpMethodChoices,
 )
+from nautobot.extras.conditions.expressions import compile_condition, ConditionError
 from nautobot.extras.conditions.forms import reject_fields_not_offered
 from nautobot.extras.constants import JOB_OVERRIDABLE_FIELDS
 from nautobot.extras.datasources import get_datasource_content_choices
@@ -1475,6 +1476,8 @@ class JobForm(BootstrapMixin, EmbeddedActionsFormMixin, forms.Form):
             configure_for_form = getattr(field, "configure_for_form", None)
             if configure_for_form is not None:
                 configure_for_form(self, name)
+        # What `_resolve_dynamic_state()` came to when the form was cleaned.
+        self._dynamic_state = None
 
     @staticmethod
     def _default_value_of(field):
@@ -1487,7 +1490,7 @@ class JobForm(BootstrapMixin, EmbeddedActionsFormMixin, forms.Form):
         except ValidationError:
             return None
 
-    def get_dynamic_state(self):
+    def _resolve_dynamic_state(self):
         """
         Work out what the form's dynamic variables come to, from the values the form holds.
 
@@ -1498,30 +1501,32 @@ class JobForm(BootstrapMixin, EmbeddedActionsFormMixin, forms.Form):
         given. The variables are resolved in the order they have in the form, so one sees those ahead of it as
         already resolved: composed, or hidden and so holding their default.
 
-        The form must have been cleaned (`is_valid()`) first.
-
         Returns:
-            (dict): `{"values": {name: composed value}, "hidden": [name, ...], "errors": {name: message}}`.
+            (tuple): `(values, hidden, errors)`, each a dict keyed by variable name: what the composed variables
+                render as, the defaults that the hidden variables hold, and what could not be evaluated.
         """
         cleaned_data = getattr(self, "cleaned_data", {})
+
+        def as_context_value(name, value):
+            return jinja2.ChainableUndefined(name=name) if value is None else value
+
         context = {}
         for name, field in self.fields.items():
             value = cleaned_data.get(name)
             if getattr(field, "compose_template", None) and not (field.compose_editable and value):
                 # Whatever was submitted for it is not its value; that is composed below, when its turn comes.
                 value = None
-            context[name] = jinja2.ChainableUndefined(name=name) if value is None else value
+            context[name] = as_context_value(name, value)
 
         values = {}
-        hidden = []
+        hidden = {}
         errors = {}
         for name, field in self.fields.items():
             show_if = getattr(field, "show_if", None)
             if show_if and not self._is_shown(name, show_if, context, errors):
-                hidden.append(name)
                 # The user has no say in a variable they cannot see, so it holds its default, composed or not.
-                default = self._default_value_of(field)
-                context[name] = jinja2.ChainableUndefined(name=name) if default is None else default
+                hidden[name] = self._default_value_of(field)
+                context[name] = as_context_value(name, hidden[name])
                 continue
 
             template_code = getattr(field, "compose_template", None)
@@ -1543,58 +1548,65 @@ class JobForm(BootstrapMixin, EmbeddedActionsFormMixin, forms.Form):
                 continue
             if isinstance(context[name], jinja2.Undefined):
                 context[name] = values[name]
-        return {"values": values, "hidden": hidden, "errors": errors}
+        return values, hidden, errors
 
     @staticmethod
     def _is_shown(name, show_if, context, errors):
         """Whether the variable `name` is shown, recording in `errors` an expression that cannot be evaluated."""
         try:
-            return bool(evaluate_jinja2_expression(show_if, context))
+            return bool(compile_condition(show_if)(**context))
         except jinja2.UndefinedError:
             # It depends on a variable with no value yet, in a way that needs one (`count | int`, say).
             return False
-        except jinja2.TemplateError as exc:
-            # A syntax error, a sandbox violation and the like: the Job author's expression is at fault. The
-            # variable stays in view, as the place where that can be said.
-            errors[name] = f"Unable to decide whether to show this: {exc.message or 'the expression is not valid'}"
+        except ConditionError as exc:
+            # The Job author's expression is at fault. The variable stays in view, as the place to say so.
+            errors[name] = f"Unable to decide whether to show this: {exc}"
         except Exception:
             # Anything else was raised by a filter or other code that the expression called into.
             logger.debug("Failed to evaluate show_if of Job variable %s", name, exc_info=True)
             errors[name] = "Unable to decide whether to show this."
         return True
 
+    def get_dynamic_state(self):
+        """
+        What the form's dynamic variables come to, as `clean()` resolved them (see `_resolve_dynamic_state()`).
+
+        The form need not be valid, nor even bound: this is what a form shows while it is being filled in.
+
+        Returns:
+            (dict): `{"values": {name: composed value}, "hidden": [name, ...], "errors": {name: message}}`.
+        """
+        if self.is_bound and self._errors is None:
+            self.full_clean()
+        if self._dynamic_state is None:
+            self._dynamic_state = self._resolve_dynamic_state()
+        values, hidden, errors = self._dynamic_state
+        return {"values": values, "hidden": list(hidden), "errors": errors}
+
     def clean(self):
         """Resolve the dynamic variables: give the hidden ones their default, and the composed ones their value."""
         cleaned_data = super().clean()
-        if not any(
-            getattr(field, "compose_template", None) or getattr(field, "show_if", None)
-            for field in self.fields.values()
-        ):
-            return cleaned_data
+        values, hidden, errors = self._dynamic_state = self._resolve_dynamic_state()
 
-        state = self.get_dynamic_state()
-        for name in state["hidden"]:
+        for name, default in hidden.items():
             # Whatever was submitted for it, valid or not, is not its value.
             self.errors.pop(name, None)
-            cleaned_data[name] = self._default_value_of(self.fields[name])
+            cleaned_data[name] = default
         # Nothing to compose from if some other variable is not valid, and the form is rejected as it is.
         if self.errors:
             return cleaned_data
 
-        for name, field in self.fields.items():
-            if name in state["hidden"]:
-                continue
-            if name in state["errors"]:
-                self.add_error(name, state["errors"][name])
-                continue
-            if not getattr(field, "compose_template", None):
-                continue
-            if field.compose_editable and cleaned_data.get(name):
-                # The user's own value, which has been validated as any other variable's is.
+        for name, message in errors.items():
+            self.add_error(name, message)
+        for name, value in values.items():
+            field = self.fields[name]
+            # Left as it is if it could not be resolved, or if it holds the user's own value, which has been
+            # validated as any other variable's is.
+            if name in errors or (field.compose_editable and cleaned_data.get(name)):
                 continue
             try:
                 # The field's own validation applies to what was composed just as it would to what was typed.
-                value = field.clean(state["values"][name])
+                value = field.clean(value)
             except ValidationError as exc:
                 self.add_error(name, exc)
                 continue

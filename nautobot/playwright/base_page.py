@@ -19,6 +19,8 @@ class BasePage:
     _LOADING_INDICATOR = ".htmx-request"
     # A text field renders as an input or, for longer text such as JSON, a textarea.
     _TEXT_FIELD = "input[name='{field_name}'], textarea[name='{field_name}']"
+    # render_field.html wraps each form field (label, input, help text and errors) in a container.
+    _FIELD_CONTAINER = "#id_{field_name}-container"
     # The URL of a job result page. A form that starts a job, such as bulk edit, bulk delete or the job run form, redirects to it.
     _JOB_RESULT_URL = re.compile(r"/extras/job-results/(?P<pk>[0-9a-f-]{36})/")
     # One per panel header. A panel's own label renders uppercased ("MANAGEMENT"), a table's title does not.
@@ -108,6 +110,17 @@ class BasePage:
     def fill_input(self, field_name, value):
         """Type *value* into the text input or textarea named *field_name*."""
         self.page.locator(self._TEXT_FIELD.format(field_name=field_name)).fill(value)
+
+    def expect_input_value(self, field_name, value):
+        """Assert (auto-retrying) that the text input or textarea named *field_name* has the value *value*."""
+        expect(self.page.locator(self._TEXT_FIELD.format(field_name=field_name))).to_have_value(value)
+
+    def pick_related(self, field_name, record, search=None):
+        """Pick the API *record* in the Select2 field *field_name* by its `display` text.
+
+        Pass *search* when the API search does not match the `display` text.
+        """
+        self.select2_filter_pick(field_name, search=search or record["display"], pick_text=record["display"])
 
     def wait_for_job_result_redirect(self, button_label) -> str:
         """Wait for the redirect to a job result page after a click on *button_label*, and return the job result's ID."""

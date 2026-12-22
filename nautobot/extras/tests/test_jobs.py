@@ -1706,8 +1706,10 @@ class JobComposedVariablesTest(TestCase):
 
     def setUp(self):
         super().setUp()
-        self.job_class, self.job_model = get_job_class_and_model("compose_vars", "TestComposeVars")
+        self.job_class, _ = get_job_class_and_model("compose_vars", "TestComposeVars")
         self.role = models.Role.objects.create(name="Core")
+        # A form filled in, with nothing given for the variables that are composed
+        self.data = {"role": self.role.pk, "interface_name": "Gi1"}
 
     def test_form_fields(self):
         """A composed field says so to the UI, and is read-only unless the Job says otherwise."""
@@ -1736,7 +1738,7 @@ class JobComposedVariablesTest(TestCase):
 
     def test_composed_when_omitted(self):
         """As a REST API or scheduled submission, which need not supply what is composed."""
-        data = self.job_class.validate_data({"role": self.role.pk, "interface_name": "Gi1"})
+        data = self.job_class.validate_data(self.data)
         self.assertEqual(data["full_name"], "Core-Gi1")
         # Composed from `full_name`, which is itself composed
         self.assertEqual(data["label"], "CORE-GI1")
@@ -1744,20 +1746,18 @@ class JobComposedVariablesTest(TestCase):
         self.assertEqual(data["notes"], "Gi1 (Core)")
 
     def test_read_only_ignores_submitted_value(self):
-        data = self.job_class.validate_data(
-            {"role": self.role.pk, "interface_name": "Gi1", "full_name": "something-else", "notes": "my notes"}
-        )
+        data = self.job_class.validate_data({**self.data, "full_name": "something-else", "notes": "my notes"})
         self.assertEqual(data["full_name"], "Core-Gi1")
         self.assertEqual(data["notes"], "Gi1 (Core)")
 
     def test_editable_keeps_submitted_value(self):
-        data = self.job_class.validate_data({"role": self.role.pk, "interface_name": "Gi1", "label": "my label"})
+        data = self.job_class.validate_data({**self.data, "label": "my label"})
         self.assertEqual(data["label"], "my label")
         # But not what it is composed from
         self.assertEqual(data["full_name"], "Core-Gi1")
 
     def test_editable_composed_when_empty(self):
-        data = self.job_class.validate_data({"role": self.role.pk, "interface_name": "Gi1", "label": ""})
+        data = self.job_class.validate_data({**self.data, "label": ""})
         self.assertEqual(data["label"], "CORE-GI1")
 
     def test_validation_applies_to_composed_value(self):
@@ -1773,7 +1773,7 @@ class JobComposedVariablesTest(TestCase):
 
     def test_editable_submitted_value_is_validated(self):
         with self.assertRaises(ValidationError) as context:
-            self.job_class.validate_data({"role": self.role.pk, "interface_name": "Gi1", "label": "x" * 21})
+            self.job_class.validate_data({**self.data, "label": "x" * 21})
         self.assertEqual(list(context.exception.message_dict), ["label"])
 
     def test_required_applies_to_composed_value(self):
@@ -1814,7 +1814,7 @@ class JobComposedVariablesTest(TestCase):
 
     def test_dynamic_state_sees_editable_submitted_value(self):
         """An overwritten value is what a later composition would be given, were one composed from it."""
-        form = self.job_class.as_form({"role": self.role.pk, "interface_name": "Gi1", "label": "my label"})
+        form = self.job_class.as_form({**self.data, "label": "my label"})
         self.assertTrue(form.is_valid())
         values = form.get_dynamic_state()["values"]
         # The composition itself is still reported, for the UI to go back to if the field is cleared
@@ -1836,7 +1836,7 @@ class JobComposedVariablesTest(TestCase):
 
     def test_serialized_for_execution(self):
         """The composed values are what the Job is run with."""
-        data = self.job_class.validate_data({"role": self.role.pk, "interface_name": "Gi1"})
+        data = self.job_class.validate_data(self.data)
         job_kwargs = self.job_class.serialize_data(self.job_class.prepare_job_kwargs(data))
         self.assertEqual(job_kwargs["full_name"], "Core-Gi1")
         self.assertEqual(job_kwargs["label"], "CORE-GI1")
@@ -1860,7 +1860,7 @@ class JobConditionalVariablesTest(TestCase):
 
     def setUp(self):
         super().setUp()
-        self.job_class, self.job_model = get_job_class_and_model("conditional_vars", "TestConditionalVars")
+        self.job_class, _ = get_job_class_and_model("conditional_vars", "TestConditionalVars")
         # The interface and uplink counts at which `gbic` is shown, and at which it is not
         self.shown = {"int_count": "24", "uplink_count": "2"}
         self.not_shown = {"int_count": "24", "uplink_count": "4"}
@@ -1880,6 +1880,8 @@ class JobConditionalVariablesTest(TestCase):
                 self.assertEqual(field.show_if, show_if)
                 self.assertEqual(field.widget.attrs["data-nb-show-if"], "true")
                 self.assertEqual(field.widget.attrs["data-nb-job-form-url"], form_state_url)
+                # Its row is rendered hidden, for the UI to reveal once it has asked
+                self.assertEqual(field.container_class, "d-none")
 
         # What is shown on a condition is otherwise the field that it was declared as
         self.assertTrue(form.fields["gbic"].required)
@@ -1891,6 +1893,16 @@ class JobConditionalVariablesTest(TestCase):
                 self.assertFalse(hasattr(form.fields[name], "show_if"))
                 self.assertNotIn("data-nb-show-if", form.fields[name].widget.attrs)
                 self.assertNotIn("data-nb-job-form-url", form.fields[name].widget.attrs)
+                self.assertFalse(hasattr(form.fields[name], "container_class"))
+
+    def test_form_for_review_is_not_dynamic(self):
+        """A submission shown for review is shown as it is, all of it: nothing asks, and no row starts hidden."""
+        form = self.job_class.as_form(initial={**self.not_shown, "gbic": "1G"}, approval_view=True)
+        for name, field in form.fields.items():
+            with self.subTest(name=name):
+                self.assertTrue(field.disabled)
+                self.assertNotIn("data-nb-job-form-url", field.widget.attrs)
+                self.assertIsNone(getattr(field, "container_class", None))
 
     def test_hidden_variable_holds_its_default(self):
         """Even one that is required, and whether or not it has a default to hold."""

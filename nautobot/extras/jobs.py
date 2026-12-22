@@ -502,24 +502,32 @@ class BaseJob:
         In most cases you should use `.as_form()` instead of calling this method directly.
         """
         fields = {name: var.as_field() for name, var in cls._get_vars().items()}
-        form_state_url = None
         for field in fields.values():
             if isinstance(field, DynamicModelChoiceMixin):
                 field.embedded_search = not as_job_modal
                 field.embedded_create = False
-            if getattr(field, "compose_template", None) or getattr(field, "show_if", None):
+
+        dynamic_fields = [
+            field
+            for field in fields.values()
+            if getattr(field, "compose_template", None) or getattr(field, "show_if", None)
+        ]
+        form_state_url = None
+        if dynamic_fields:
+            try:
+                form_state_url = reverse("extras:job_form_state_by_class_path", kwargs={"class_path": cls.class_path})
+            except NoReverseMatch:
+                # No live updates, then; the form is still resolved in full when it is submitted.
+                pass
+        if form_state_url:
+            for field in dynamic_fields:
                 # Where the browser asks what the form's dynamic fields come to as the user fills it in. It rides
                 # on the widget so that the full-page form, the HTMX modal and any custom template all carry it.
-                if form_state_url is None:
-                    try:
-                        form_state_url = reverse(
-                            "extras:job_form_state_by_class_path", kwargs={"class_path": cls.class_path}
-                        )
-                    except NoReverseMatch:
-                        # No live updates, then; the form is still resolved in full when it is submitted.
-                        form_state_url = ""
-                if form_state_url:
-                    field.widget.attrs["data-nb-job-form-url"] = form_state_url
+                field.widget.attrs["data-nb-job-form-url"] = form_state_url
+                if getattr(field, "show_if", None):
+                    # The row starts out hidden, so that it does not flash into view only to be hidden again, and
+                    # the UI bundle's `job-form.js` reveals it if it is to show. Only where it can ask, then.
+                    field.container_class = "d-none"
         return type("JobForm", (JobForm,), fields)
 
     @classmethod
@@ -554,6 +562,10 @@ class BaseJob:
         if approval_view:
             for _, field in form.fields.items():
                 field.disabled = True
+                # What was submitted is shown as it is, all of it, rather than resolved again as though it were
+                # being filled in.
+                field.widget.attrs.pop("data-nb-job-form-url", None)
+                field.container_class = None
 
         return form
 
@@ -981,8 +993,6 @@ class ScriptVariable:
     # result. Offered by the variables that hold text (`StringVar`, `TextVar`); see `_set_compose()`.
     compose = None
     compose_editable = False
-    # A Jinja2 expression that decides whether this variable is shown; offered by every variable.
-    show_if = None
 
     def __init__(self, label="", description="", default=None, required=True, widget=None, show_if=None):
         """
@@ -1050,8 +1060,8 @@ class ScriptVariable:
                 form_field.widget.attrs["readonly"] = True
 
         if self.show_if:
-            # Read by `JobForm`, which decides whether the variable is shown, and by `render_field.html`, which
-            # renders the field's row hidden until the UI bundle's `job-form.js` has asked.
+            # Read by `JobForm`, which decides whether the variable is shown; the widget's attribute is what the
+            # UI bundle's `job-form.js` finds the field's row by.
             form_field.show_if = self.show_if
             form_field.widget.attrs["data-nb-show-if"] = "true"
 

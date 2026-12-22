@@ -3530,7 +3530,6 @@ class JobUIViewSet(NautobotUIViewSet):
         job_form = job_class.as_form(request.POST)
         # Object variables only accept objects that the user may view
         restrict_form_fields(job_form, request.user)
-        job_form.is_valid()
         return JsonResponse(job_form.get_dynamic_state())
 
 
